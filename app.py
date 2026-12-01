@@ -22,7 +22,7 @@ load_styles()
 st.markdown(
     """
     <section class="hero-band">
-        <div class="creator-credit">Created by Tech Titans</div>
+        <div class="creator-credit">Created by Nayan Gharat</div>
         <div class="hero-kicker">AUTOMATED ANALYTICS WORKSPACE</div>
         <h1>Insight <span>Analyst</span></h1>
         <p>Turn a raw spreadsheet into a living dashboard, clean dataset, and clear story.</p>
