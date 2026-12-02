@@ -1,5 +1,8 @@
+node_modules/
+.expo/
+dist/
+build/
 venv/
 __pycache__/
 *.pyc
-.streamlit/
 .DS_Store
