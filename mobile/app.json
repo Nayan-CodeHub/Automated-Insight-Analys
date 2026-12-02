@@ -13,9 +13,11 @@
       "backgroundColor": "#F4F7F9"
     },
     "ios": {
+      "bundleIdentifier": "com.techtitans.insightanalyst",
       "supportsTablet": true
     },
     "android": {
+      "package": "com.techtitans.insightanalyst",
       "adaptiveIcon": {
         "backgroundColor": "#0E5E55",
         "foregroundImage": "./assets/android-icon-foreground.png",

@@ -18,12 +18,29 @@ Insight Analyst is a native Android and iOS app for turning spreadsheets into cl
 
 To use an Android emulator, install Android Studio and its Android SDK, then run `npm run android` from `mobile`. Building or running an iOS simulator requires macOS; iOS devices can use Expo Go for development.
 
+## Configure Google sign-in and cloud sync
+
+The app requires Google sign-in. Workspace preferences sync to the signed-in user's Firebase account; imported datasets stay on the device and do not require Firebase Storage. The OpenAI API key is never synced.
+
+1. Create a Firebase project, enable **Google** under Authentication providers, and create a Cloud Firestore database. A Storage bucket is not required.
+2. Register web, Android (`com.techtitans.insightanalyst`), and iOS (`com.techtitans.insightanalyst`) apps in Firebase. Configure Google OAuth client IDs for the platforms you will use.
+3. Copy `mobile/.env.example` to `mobile/.env` and fill in the Firebase web-app config and Google OAuth client IDs. These `EXPO_PUBLIC_` values are public client configuration, not service-account secrets. Never put a Firebase service-account key in the app.
+4. Publish the per-user security rules from `mobile/firestore.rules` using the Firebase console or Firebase CLI:
+
+   ```powershell
+   cd mobile
+   firebase deploy --only firestore:rules
+   ```
+
+5. Restart Expo after editing `.env`. Add the production web domain to Firebase Authentication's authorized domains before deploying the web app. Native Google sign-in requires OAuth client IDs configured for the app identifiers above.
+
 ## Included features
 
 - Import CSV, XLS, and XLSX files from the device.
 - Use the included `sales_demo.csv` dataset or filter an imported dataset by date and category.
 - Automatically detect numeric, categorical, and date columns.
 - Switch between light and dark appearance.
+- Sign in with Google and sync workspace preferences and the current dataset through Firebase.
 - Configure duplicate removal and numeric, categorical, and date missing-value handling.
 - Review the dashboard, ML insights, data quality, data preview, and cleaning report.
 - View a simplified dashboard with up to two charts highlighting date trends or category comparisons.

@@ -1,5 +1,5 @@
 import { StatusBar } from 'expo-status-bar';
-import { createContext, useContext, useMemo, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -13,6 +13,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import type { User } from 'firebase/auth';
 import Svg, { Circle, G, Line, Path, Rect, Text as SvgText } from 'react-native-svg';
 import {
   analyzeDataset,
@@ -26,6 +27,9 @@ import {
   detectColumnTypes,
 } from './src/analysis';
 import { makeDataset, pickDataset, shareCleanedCsv } from './src/files';
+import AuthScreen from './src/AuthScreen';
+import { authSetupError, useGoogleAuth } from './src/auth';
+import { loadSyncedWorkspace, saveUserSettings } from './src/cloudSync';
 
 type Palette = {
   background: string;
@@ -70,6 +74,10 @@ const DARK_COLORS: Palette = {
 };
 
 const ThemeContext = createContext<Palette>(LIGHT_COLORS);
+const authLoadingStyles = StyleSheet.create({
+  safeArea: { flex: 1, backgroundColor: LIGHT_COLORS.background, alignItems: 'center', justifyContent: 'center' },
+  text: { color: LIGHT_COLORS.muted, fontSize: 13, marginTop: 14 },
+});
 
 function usePalette() {
   return useContext(ThemeContext);
@@ -494,6 +502,33 @@ function DatasetChart({ dataset, analysis, spec }: {
 }
 
 function App() {
+  const auth = useGoogleAuth();
+
+  if (auth.loading) {
+    return (
+      <SafeAreaView style={authLoadingStyles.safeArea}>
+        <StatusBar style="dark" />
+        <ActivityIndicator size="large" color={LIGHT_COLORS.accent} />
+        <Text style={authLoadingStyles.text}>Checking your Google account…</Text>
+      </SafeAreaView>
+    );
+  }
+
+  if (!auth.user) {
+    return (
+      <AuthScreen
+        setupError={authSetupError}
+        error={auth.error}
+        busy={auth.busy}
+        onSignIn={() => { void auth.signIn(); }}
+      />
+    );
+  }
+
+  return <Workspace key={auth.user.uid} user={auth.user} onSignOut={auth.signOut} />;
+}
+
+function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<void> }) {
   const [isDarkMode, setIsDarkMode] = useState(false);
   const palette = isDarkMode ? DARK_COLORS : LIGHT_COLORS;
   const styles = useMemo(() => createStyles(palette), [palette]);
@@ -503,6 +538,9 @@ function App() {
   const [cleaningOptions, setCleaningOptions] = useState<CleaningOptions>(DEFAULT_CLEANING_OPTIONS);
   const [busy, setBusy] = useState(false);
   const [fileError, setFileError] = useState('');
+  const [syncError, setSyncError] = useState('');
+  const [settingsSyncError, setSettingsSyncError] = useState('');
+  const [workspaceReady, setWorkspaceReady] = useState(false);
   const [apiKey, setApiKey] = useState('');
   const [aiModel, setAiModel] = useState('gpt-4o-mini');
   const [questionIndex, setQuestionIndex] = useState(0);
@@ -515,6 +553,40 @@ function App() {
   const [filterModalColumn, setFilterModalColumn] = useState<string | null>(null);
   const [filterSearch, setFilterSearch] = useState('');
   const [attendanceThreshold, setAttendanceThreshold] = useState(75);
+
+  useEffect(() => {
+    let active = true;
+    loadSyncedWorkspace(user.uid)
+      .then((workspace) => {
+        if (!active || !workspace) return;
+        if (workspace.settings?.isDarkMode !== undefined) setIsDarkMode(workspace.settings.isDarkMode);
+        if (workspace.settings?.cleaningOptions) setCleaningOptions(workspace.settings.cleaningOptions);
+        if (workspace.settings?.aiModel) setAiModel(workspace.settings.aiModel);
+        if (workspace.settings?.attendanceThreshold !== undefined) {
+          setAttendanceThreshold(workspace.settings.attendanceThreshold);
+        }
+      })
+      .catch((error) => {
+        if (active) setSyncError(error instanceof Error ? error.message : 'Your saved workspace could not be loaded.');
+      })
+      .finally(() => {
+        if (active) setWorkspaceReady(true);
+      });
+
+    return () => { active = false; };
+  }, [user.uid]);
+
+  useEffect(() => {
+    if (!workspaceReady) return;
+    const timer = setTimeout(() => {
+      saveUserSettings(user.uid, { isDarkMode, cleaningOptions, aiModel, attendanceThreshold })
+        .then(() => setSettingsSyncError(''))
+        .catch((error) => {
+          setSettingsSyncError(error instanceof Error ? error.message : 'Your settings could not be synced.');
+        });
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [workspaceReady, user.uid, isDarkMode, cleaningOptions, aiModel, attendanceThreshold]);
   const rawTypes = useMemo(() => detectColumnTypes(rawDataset), [rawDataset]);
   const dateIndex = rawTypes.indexOf('date');
   const dateColumn = dateIndex >= 0 ? rawDataset.columns[dateIndex] : null;
@@ -580,6 +652,7 @@ function App() {
         setCategoryFilters({});
         setAiSummary('');
         setAiError('');
+        setSyncError('');
         setActiveTab('overview');
       }
     } catch (error) {
@@ -594,6 +667,14 @@ function App() {
       await shareCleanedCsv(analysis.cleaned);
     } catch (error) {
       Alert.alert('Could not export file', error instanceof Error ? error.message : 'The cleaned data could not be shared.');
+    }
+  };
+
+  const signOutAccount = async () => {
+    try {
+      await onSignOut();
+    } catch (error) {
+      setSyncError(error instanceof Error ? error.message : 'Could not sign out of your account.');
     }
   };
 
@@ -714,7 +795,7 @@ function App() {
           <View style={styles.brandMark}><AppLogo /></View>
           <View style={styles.brandCopy}>
             <Text style={styles.brandTitle}>Insight Analyst</Text>
-            <Text style={styles.brandSubtitle}>DATA WORKSPACE  ·  BY TECH TITANS</Text>
+            <Text style={styles.brandSubtitle} numberOfLines={1}>{user.email ?? 'GOOGLE ACCOUNT'}</Text>
           </View>
           <Pressable
             accessibilityRole="button"
@@ -726,11 +807,16 @@ function App() {
           </Pressable>
           <Pressable
             accessibilityRole="button"
-            disabled={busy}
+            disabled={busy || !workspaceReady}
             onPress={importFile}
-            style={[styles.headerAction, busy && styles.buttonDisabled]}
+            style={[styles.headerAction, (busy || !workspaceReady) && styles.buttonDisabled]}
           >
-            <Text style={styles.headerActionText}>{busy ? 'Opening...' : '+ Import'}</Text>
+            <Text style={styles.headerActionText}>
+              {!workspaceReady ? 'Loading…' : busy ? 'Opening…' : '+ Import'}
+            </Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" onPress={() => { void signOutAccount(); }} style={styles.signOutAction}>
+            <Text style={styles.signOutActionText}>Sign out</Text>
           </Pressable>
         </View>
 
@@ -742,7 +828,9 @@ function App() {
                 <Text style={styles.pageTitle}>{pageInfo[activeTab].title}</Text>
                 <Text style={styles.pageDescription}>{pageInfo[activeTab].description}</Text>
               </View>
-              {busy ? <ActivityIndicator color={palette.accent} /> : null}
+              {busy || !workspaceReady
+                ? <ActivityIndicator color={palette.accent} />
+                : null}
             </View>
           </View>
 
@@ -751,7 +839,10 @@ function App() {
             <View style={styles.datasetCopy}>
               <Text style={styles.datasetName} numberOfLines={1}>{sourceName}</Text>
               <Text style={styles.datasetMeta}>
-                {filteredDataset.rows.length.toLocaleString()} of {rawDataset.rows.length.toLocaleString()} rows  ·  {rawDataset.columns.length} columns  ·  On device
+                {filteredDataset.rows.length.toLocaleString()} of {rawDataset.rows.length.toLocaleString()} rows  ·  {rawDataset.columns.length} columns  ·  {
+                  !workspaceReady ? 'Loading account settings'
+                    : 'Dataset on this device · preferences sync to your account'
+                }
               </Text>
             </View>
             <Pressable accessibilityRole="button" onPress={exportFile} style={styles.exportSmall}>
@@ -759,6 +850,8 @@ function App() {
             </Pressable>
           </View>
           {fileError ? <Text style={styles.errorText}>{fileError}</Text> : null}
+          {syncError ? <Text style={styles.errorText}>{syncError}</Text> : null}
+          {settingsSyncError ? <Text style={styles.errorText}>{settingsSyncError}</Text> : null}
 
           <View style={styles.card}>
             <Pressable onPress={() => setFiltersExpanded((expanded) => !expanded)} style={styles.filterToggle}>
@@ -1299,6 +1392,8 @@ function createStyles(palette: Palette) {
     brandSubtitle: { color: palette.muted, fontSize: 8, letterSpacing: 1, marginTop: 4, fontWeight: '800' },
     headerAction: { paddingVertical: 11, paddingHorizontal: 14, borderRadius: 12, backgroundColor: palette.accent, minWidth: 82, alignItems: 'center' },
     headerActionText: { color: palette.background, fontSize: 12, fontWeight: '800' },
+    signOutAction: { paddingVertical: 9, paddingHorizontal: 8, marginLeft: 5 },
+    signOutActionText: { color: palette.muted, fontSize: 10, fontWeight: '700' },
     themeAction: { paddingVertical: 10, paddingHorizontal: 10, borderRadius: 11, borderWidth: 1, borderColor: palette.border, marginRight: 8, backgroundColor: palette.surfaceRaised },
     themeActionText: { color: palette.text, fontSize: 11, fontWeight: '700' },
     pageHeading: { marginBottom: 20 },

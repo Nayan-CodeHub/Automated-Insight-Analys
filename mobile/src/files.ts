@@ -36,7 +36,7 @@ export function makeDataset(inputRows: unknown[][]): Dataset {
   return { columns, rows };
 }
 
-export async function pickDataset(): Promise<{ dataset: Dataset; name: string } | null> {
+export async function pickDataset(): Promise<{ dataset: Dataset; name: string; size: number | null } | null> {
   const selection = await DocumentPicker.getDocumentAsync({
     type: ['text/csv', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
     copyToCacheDirectory: true,
@@ -68,7 +68,11 @@ export async function pickDataset(): Promise<{ dataset: Dataset; name: string } 
     throw new Error('Choose a CSV, XLS, or XLSX file.');
   }
 
-  return { dataset: makeDataset(inputRows), name: file.name };
+  return {
+    dataset: makeDataset(inputRows),
+    name: file.name,
+    size: typeof file.size === 'number' ? file.size : null,
+  };
 }
 
 function escapeCsv(value: Cell): string {
