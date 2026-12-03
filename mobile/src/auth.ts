@@ -15,6 +15,8 @@ import { firebaseAuth, firebaseConfigured, googleClientIds, missingFirebaseConfi
 
 WebBrowser.maybeCompleteAuthSession();
 
+const redirectPendingKey = 'insight-analyst:google-redirect-pending';
+
 const googleClientForPlatform = Platform.OS === 'ios'
   ? googleClientIds.ios
   : Platform.OS === 'android'
@@ -50,14 +52,15 @@ export function useGoogleAuth() {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (!firebaseAuth) {
+    const auth = firebaseAuth;
+    if (!auth) {
       setLoading(false);
       return;
     }
 
     let active = true;
     const unsubscribe = onAuthStateChanged(
-      firebaseAuth,
+      auth,
       (nextUser) => {
         setUser(nextUser);
         setLoading(false);
@@ -69,11 +72,22 @@ export function useGoogleAuth() {
     );
 
     if (Platform.OS === 'web') {
-      void getRedirectResult(firebaseAuth).catch((redirectError: unknown) => {
-        if (active) {
-          setError(redirectError instanceof Error ? redirectError.message : 'Google sign-in could not be completed.');
-        }
-      });
+      const redirectWasPending = sessionStorage.getItem(redirectPendingKey) === 'true';
+      if (redirectWasPending) sessionStorage.removeItem(redirectPendingKey);
+
+      void getRedirectResult(auth)
+        .then((result) => {
+          if (active && redirectWasPending && !result && !auth.currentUser) {
+            setError(
+              'Google returned to the app, but Firebase did not complete sign-in. Confirm Google is enabled for this Firebase project and that your browser allows site storage, then try again.',
+            );
+          }
+        })
+        .catch((redirectError: unknown) => {
+          if (active) {
+            setError(redirectError instanceof Error ? redirectError.message : 'Google sign-in could not be completed.');
+          }
+        });
     }
 
     return () => {
@@ -93,6 +107,7 @@ export function useGoogleAuth() {
       if (Platform.OS === 'web') {
         const provider = new GoogleAuthProvider();
         provider.setCustomParameters({ prompt: 'select_account' });
+        sessionStorage.setItem(redirectPendingKey, 'true');
         await signInWithRedirect(firebaseAuth, provider);
         return;
       }
@@ -114,6 +129,7 @@ export function useGoogleAuth() {
       if (!idToken) throw new Error('Google did not return an ID token. Check the OAuth client configuration.');
       await signInWithCredential(firebaseAuth, GoogleAuthProvider.credential(idToken));
     } catch (signInError) {
+      if (Platform.OS === 'web') sessionStorage.removeItem(redirectPendingKey);
       setError(signInError instanceof Error ? signInError.message : 'Google sign-in failed.');
     } finally {
       setBusy(false);
