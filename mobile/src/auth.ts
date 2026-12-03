@@ -3,9 +3,10 @@ import { useIdTokenAuthRequest } from 'expo-auth-session/providers/google';
 import * as WebBrowser from 'expo-web-browser';
 import {
   GoogleAuthProvider,
+  getRedirectResult,
   onAuthStateChanged,
   signInWithCredential,
-  signInWithPopup,
+  signInWithRedirect,
   signOut as firebaseSignOut,
   type User,
 } from 'firebase/auth';
@@ -54,7 +55,8 @@ export function useGoogleAuth() {
       return;
     }
 
-    return onAuthStateChanged(
+    let active = true;
+    const unsubscribe = onAuthStateChanged(
       firebaseAuth,
       (nextUser) => {
         setUser(nextUser);
@@ -65,6 +67,19 @@ export function useGoogleAuth() {
         setLoading(false);
       },
     );
+
+    if (Platform.OS === 'web') {
+      void getRedirectResult(firebaseAuth).catch((redirectError: unknown) => {
+        if (active) {
+          setError(redirectError instanceof Error ? redirectError.message : 'Google sign-in could not be completed.');
+        }
+      });
+    }
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, []);
 
   const signIn = useCallback(async () => {
@@ -72,19 +87,18 @@ export function useGoogleAuth() {
       setError(authSetupError || 'Firebase authentication is not configured.');
       return;
     }
-    if (!request) {
-      setError('Google sign-in is still initializing. Please try again.');
-      return;
-    }
-
     setBusy(true);
     setError('');
     try {
       if (Platform.OS === 'web') {
         const provider = new GoogleAuthProvider();
         provider.setCustomParameters({ prompt: 'select_account' });
-        await signInWithPopup(firebaseAuth, provider);
+        await signInWithRedirect(firebaseAuth, provider);
         return;
+      }
+
+      if (!request) {
+        throw new Error('Google sign-in is still initializing. Please try again.');
       }
 
       const result = await promptAsync();

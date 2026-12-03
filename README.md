@@ -32,7 +32,7 @@ The app requires Google sign-in. Workspace preferences sync to the signed-in use
    firebase deploy --only firestore:rules
    ```
 
-5. Restart Expo after editing `.env`. Add the production web domain to Firebase Authentication's authorized domains before deploying the web app. Native Google sign-in requires OAuth client IDs configured for the app identifiers above.
+5. Restart Expo after editing `.env`. Add your local development host and production web domain to Firebase Authentication's authorized domains. Web sign-in uses Firebase's redirect flow; Firebase manages its OAuth callback. Native Google sign-in requires OAuth client IDs configured for the app identifiers above.
 
 ## Included features
 
