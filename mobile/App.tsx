@@ -3,6 +3,7 @@ import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Image,
   Pressable,
   Modal,
   SafeAreaView,
@@ -193,15 +194,13 @@ function TabIcon({ tab, active }: { tab: Tab; active: boolean }) {
 }
 
 function AppLogo({ size = 44 }: { size?: number }) {
-  const palette = usePalette();
   return (
-    <Svg width={size} height={size} viewBox="0 0 44 44">
-      <Rect x={1} y={1} width={42} height={42} rx={13} fill={palette.accent} />
-      <Path d="M8 34V27h5v7m3 0V22h5v12m3 0V25h5v9" fill={palette.surface} />
-      <Path d="M8 35h17" stroke={palette.surface} strokeWidth={1.5} strokeLinecap="round" />
-      <Circle cx={29} cy={15} r={6.5} fill={palette.accent} stroke={palette.accentSoft} strokeWidth={2.2} />
-      <Path d="m33.8 19.8 4 4" stroke={palette.accentSoft} strokeWidth={2.4} strokeLinecap="round" />
-    </Svg>
+    <Image
+      source={require('./assets/auto-insights-logo.png')}
+      resizeMode="contain"
+      style={{ width: size, height: size }}
+      accessibilityLabel="Auto Insights Analytics logo"
+    />
   );
 }
 
@@ -552,6 +551,7 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
   const [categoryFilters, setCategoryFilters] = useState<Record<string, string[]>>({});
   const [filterModalColumn, setFilterModalColumn] = useState<string | null>(null);
   const [filterSearch, setFilterSearch] = useState('');
+  const [aboutVisible, setAboutVisible] = useState(false);
   const [attendanceThreshold, setAttendanceThreshold] = useState(75);
 
   useEffect(() => {
@@ -1352,7 +1352,66 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
           </View>
         ) : null}
 
+          <View style={styles.appFooter}>
+            <View style={styles.footerIdentity}>
+              <AppLogo size={60} />
+              <View style={styles.footerBrandCopy}>
+                <Text style={styles.footerAppName}>Insight Analyst</Text>
+                <Text style={styles.footerCredit}>
+                  Built by <Text style={styles.footerName}>Nayan Gharat</Text>
+                </Text>
+              </View>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="About Insight Analyst"
+              onPress={() => setAboutVisible(true)}
+              style={styles.footerAboutButton}
+            >
+              <Text style={styles.footerAboutText}>About the app</Text>
+              <Text style={styles.footerAboutArrow}>›</Text>
+            </Pressable>
+          </View>
         </ScrollView>
+        <Modal
+          visible={aboutVisible}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setAboutVisible(false)}
+        >
+          <View style={styles.modalBackdrop}>
+            <View style={styles.modalCard}>
+              <View style={styles.aboutBrand}>
+                <AppLogo size={108} />
+                <View style={styles.aboutBrandCopy}>
+                  <Text style={styles.cardEyebrow}>ABOUT THE APP</Text>
+                  <Text style={[styles.modalTitle, styles.aboutBrandTitle]}>Insight Analyst</Text>
+                </View>
+              </View>
+              <Text style={styles.aboutTagline}>A clearer view of your data</Text>
+              <Text style={styles.cardDescription}>
+                Insight Analyst turns spreadsheets into useful summaries, visual insights, and cleaned exports.
+              </Text>
+              <View style={styles.aboutFeatureList}>
+                {[
+                  'Import CSV and Excel files, then automatically detect column types.',
+                  'Review data quality, apply cleaning options, and explore charts and patterns.',
+                  'Filter your data and export a cleaned CSV whenever you need it.',
+                ].map((feature) => (
+                  <View key={feature} style={styles.aboutFeatureRow}>
+                    <Text style={styles.aboutFeatureMarker}>•</Text>
+                    <Text style={styles.aboutFeatureText}>{feature}</Text>
+                  </View>
+                ))}
+              </View>
+              <Text style={styles.aboutPrivacyNote}>
+                Imported datasets stay on your device. Preferences sync to your Firebase account. Optional AI summaries send calculated statistics, column names and types, findings, and cleaning actions to OpenAI—not the original dataset rows.
+              </Text>
+              <Text style={styles.aboutCredit}>Built by Nayan Gharat</Text>
+              <ActionButton label="Close" onPress={() => setAboutVisible(false)} secondary />
+            </View>
+          </View>
+        </Modal>
         <View style={styles.bottomBar}>
           {tabs.map((tab) => {
             const active = activeTab === tab.key;
@@ -1385,6 +1444,25 @@ function createStyles(palette: Palette) {
     safeArea: { flex: 1, backgroundColor: palette.background },
     appFrame: { flex: 1, backgroundColor: palette.background },
     screen: { alignSelf: 'center', width: '100%', maxWidth: 1040, paddingHorizontal: 20, paddingTop: 18, paddingBottom: 36 },
+    appFooter: { marginTop: 26, paddingTop: 16, borderTopWidth: 1, borderTopColor: palette.border, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 },
+    footerIdentity: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    footerBrandCopy: { gap: 3 },
+    footerAppName: { color: palette.text, fontSize: 13, fontWeight: '800' },
+    footerCredit: { color: palette.muted, fontSize: 11 },
+    footerName: { color: palette.text, fontWeight: '700' },
+    footerAboutButton: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 7, paddingHorizontal: 10, borderRadius: 10, backgroundColor: palette.accentSoft },
+    footerAboutText: { color: palette.accent, fontSize: 11, fontWeight: '700' },
+    footerAboutArrow: { color: palette.accent, fontSize: 16, lineHeight: 16 },
+    aboutBrand: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 12 },
+    aboutBrandCopy: { flex: 1 },
+    aboutBrandTitle: { marginBottom: 0 },
+    aboutTagline: { color: palette.text, fontSize: 16, fontWeight: '800', marginBottom: 4 },
+    aboutFeatureList: { gap: 10, marginBottom: 14 },
+    aboutFeatureRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 9 },
+    aboutFeatureMarker: { color: palette.accent, fontSize: 14, lineHeight: 20 },
+    aboutFeatureText: { flex: 1, color: palette.text, fontSize: 12, lineHeight: 19 },
+    aboutPrivacyNote: { color: palette.muted, backgroundColor: palette.accentSoft, borderRadius: 12, padding: 12, fontSize: 11, lineHeight: 17, marginBottom: 12 },
+    aboutCredit: { color: palette.muted, fontSize: 11, fontWeight: '700', marginBottom: 14 },
     topBar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: palette.border, backgroundColor: palette.surface },
     brandMark: { width: 44, height: 44 },
     brandCopy: { marginLeft: 12, flex: 1 },

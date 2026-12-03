@@ -1,5 +1,5 @@
 import { StatusBar } from 'expo-status-bar';
-import { ActivityIndicator, Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native';
 
 type Props = {
   setupError: string;
@@ -13,9 +13,12 @@ export default function AuthScreen({ setupError, error, busy, onSignIn }: Props)
     <SafeAreaView style={styles.safeArea}>
       <StatusBar style="dark" />
       <View style={styles.content}>
-        <View style={styles.brandIcon}>
-          <Text style={styles.brandIconText}>D</Text>
-        </View>
+        <Image
+          source={require('../assets/auto-insights-logo.png')}
+          resizeMode="contain"
+          style={styles.brandLogo}
+          accessibilityLabel="Auto Insights Analytics logo"
+        />
         <Text style={styles.eyebrow}>YOUR PRIVATE ANALYTICS WORKSPACE</Text>
         <Text style={styles.title}>Welcome to Insight Analyst</Text>
         <Text style={styles.description}>
@@ -53,8 +56,7 @@ export default function AuthScreen({ setupError, error, busy, onSignIn }: Props)
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#F5F7FA' },
   content: { flex: 1, width: '100%', maxWidth: 480, alignSelf: 'center', justifyContent: 'center', padding: 24 },
-  brandIcon: { width: 58, height: 58, borderRadius: 18, backgroundColor: '#087F72', alignItems: 'center', justifyContent: 'center', marginBottom: 28 },
-  brandIconText: { color: '#FFFFFF', fontSize: 27, fontWeight: '900' },
+  brandLogo: { width: 88, height: 88, marginBottom: 20 },
   eyebrow: { color: '#087F72', fontSize: 10, fontWeight: '800', letterSpacing: 1.4, marginBottom: 10 },
   title: { color: '#14283D', fontSize: 32, lineHeight: 38, fontWeight: '800', letterSpacing: -0.8 },
   description: { color: '#64778A', fontSize: 15, lineHeight: 23, marginTop: 10, marginBottom: 28 },
