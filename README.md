@@ -1,26 +1,37 @@
 # Insight Analyst
 
-Insight Analyst is a native Android and iOS app for turning spreadsheets into cleaned data, visual summaries, and plain-language findings. Analysis runs on the device; uploaded rows are not sent to a server.
+Insight Analyst is an Expo web and mobile app for importing, cleaning, analyzing, and exporting datasets. It can also turn a photo of a table into editable data. Analysis and photo OCR run on the device; dataset rows and scanned images are not uploaded to Firebase.
 
-## Run on a phone
+## Run the web app
 
 1. Install Node.js 22.13+ (22.x), 24.3+ (24.x), or 26+.
-2. Install **Expo Go** on an Android or iOS device.
-3. From this folder, run:
+2. From the repository root, install dependencies and start Expo:
 
    ```powershell
    cd mobile
    npm install
-   npx expo start
+   npx expo start --web
    ```
 
-4. Scan the displayed QR code with Expo Go. The computer and phone should be on the same network.
+3. Open the local URL printed by Expo. Google sign-in requires Firebase configuration; see [Firebase setup](#configure-google-sign-in-and-cloud-sync).
 
-To use an Android emulator, install Android Studio and its Android SDK, then run `npm run android` from `mobile`. Building or running an iOS simulator requires macOS; iOS devices can use Expo Go for development.
+To type-check the app and create a production web export:
+
+```powershell
+cd mobile
+npm run typecheck
+npx expo export --platform web
+```
+
+## Preview and build for phones
+
+Install **Expo Go** on Android or iOS, run `npx expo start` from `mobile`, then scan the QR code. The computer and phone should be on the same network. Expo Go can preview the app, but its native runtime does not include the OCR module, so photo scanning is unavailable there.
+
+Native photo scanning requires a development build. For Android, install Android Studio and its Android SDK, then run `npx expo run:android`. For iOS, use macOS and run `npx expo run:ios`.
 
 ## Configure Google sign-in and cloud sync
 
-The app requires Google sign-in. Workspace preferences sync to the signed-in user's Firebase account; imported datasets stay on the device and do not require Firebase Storage. The OpenAI API key is never synced.
+Google sign-in is required. Only workspace preferences sync to the signed-in user's Firebase account; imported datasets and scanned photos stay on the device. Firebase Storage and Cloud Functions are not used for photo scanning. An OpenAI key is never synced.
 
 1. Create a Firebase project, enable **Google** under Authentication providers, and create a Cloud Firestore database. A Storage bucket is not required.
 2. Register web, Android (`com.techtitans.insightanalyst`), and iOS (`com.techtitans.insightanalyst`) apps in Firebase. Configure Google OAuth client IDs for the platforms you will use.
@@ -29,25 +40,65 @@ The app requires Google sign-in. Workspace preferences sync to the signed-in use
 
    ```powershell
    cd mobile
-   firebase deploy --only firestore:rules
+   npx firebase-tools deploy --only firestore:rules
    ```
 
 5. Restart Expo after editing `.env`. Add your local development host and production web domain to Firebase Authentication's authorized domains. Web sign-in uses Firebase's redirect flow; Firebase manages its OAuth callback. Native Google sign-in requires OAuth client IDs configured for the app identifiers above.
 
+## Photo scanning
+
+Photo scanning does not need an OpenAI API key, Firebase Functions, or a billing-plan upgrade.
+
+1. Choose **Scan handwritten data**, confirm the review notice, and capture or upload one page.
+2. OCR runs locally. In the web app, Tesseract.js may download its worker and English language data from a CDN on the first scan; the selected image itself stays in the browser. Native development builds use ML Kit on Android and Apple Vision on iOS.
+3. The extracted table replaces the active dataset and opens in the dashboard editor. Review and correct the rows, then clean the data and export an Excel workbook. The optional ZIP export includes the original scan photo.
+
+Handwriting recognition and automatic column reconstruction can be inaccurate. Always check the extracted values against the source photo before relying on or sharing the export.
+
+## Deploy the web app
+
+The production site uses Firebase Hosting so Firebase Auth's redirect handler remains on the same site. The configured project is `auto-insight-analys` in `mobile/.firebaserc`.
+
+1. From the repository root, build the static web app and sign in to Firebase CLI:
+
+   ```powershell
+   cd mobile
+   npx expo export --platform web
+   npx firebase-tools login
+   ```
+
+2. Deploy **Hosting only**:
+
+   ```powershell
+   npx firebase-tools deploy --only hosting --project auto-insight-analys
+   ```
+
+   This command does not deploy Firestore rules or Cloud Functions. Photo OCR does not require billing. If Firebase asks to upgrade the plan, stop and review the prompt rather than enabling billing automatically.
+
+The deployed site is available at:
+
+- `https://auto-insight-analys.firebaseapp.com`
+- `https://auto-insight-analys.web.app`
+
+For Google Auth Platform branding, use the production home page and the policy pages at `/privacy.html` and `/terms.html`. Add `auto-insight-analys.firebaseapp.com` to Firebase Authentication's authorized domains, then publish the OAuth app from Google Auth Platform → Audience. Firebase Hosting has plan quotas; review Firebase's current limits before high-traffic use.
+
 ## Included features
 
 - Import CSV, XLS, and XLSX files from the device.
+- Scan a handwritten table with the camera or upload an image; local OCR replaces the active dataset and opens the dashboard editor for review.
+- Export source and cleaned data as an Excel workbook; optionally include scanned source photos in a ZIP package.
 - Use the included `sales_demo.csv` dataset or filter an imported dataset by date and category.
 - Automatically detect numeric, categorical, and date columns.
 - Switch between light and dark appearance.
-- Sign in with Google and sync workspace preferences and the current dataset through Firebase.
+- Sign in with Google and sync workspace preferences through Firebase while keeping datasets on the device.
 - Configure duplicate removal and numeric, categorical, and date missing-value handling.
 - Review the dashboard, ML insights, data quality, data preview, and cleaning report.
 - View a simplified dashboard with up to two charts highlighting date trends or category comparisons.
 - Explore correlations, IQR outliers, K-means group summaries, generated findings, and the student-attendance watchlist when matching columns are present.
 - Ask preset questions about the cleaned dataset.
 - Share the cleaned data as a CSV.
-- Optionally request an OpenAI summary. Only calculated statistics and findings are sent; dataset rows remain on the device.
+- Optionally request an OpenAI summary with your own API key. The key is not synced to Firebase; derived statistics, column names and types, findings, and cleaning actions are sent, not original dataset rows.
+- View the app logo, creator credit, and app details from the footer on each screen.
 
 ## Project layout
 

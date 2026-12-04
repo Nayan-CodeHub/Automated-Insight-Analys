@@ -6,6 +6,7 @@ import {
   getRedirectResult,
   onAuthStateChanged,
   signInWithCredential,
+  signInWithPopup,
   signInWithRedirect,
   signOut as firebaseSignOut,
   type User,
@@ -107,6 +108,12 @@ export function useGoogleAuth() {
       if (Platform.OS === 'web') {
         const provider = new GoogleAuthProvider();
         provider.setCustomParameters({ prompt: 'select_account' });
+        const isLocalPreview = typeof window !== 'undefined'
+          && ['localhost', '127.0.0.1'].includes(window.location.hostname);
+        if (isLocalPreview) {
+          await signInWithPopup(firebaseAuth, provider);
+          return;
+        }
         sessionStorage.setItem(redirectPendingKey, 'true');
         await signInWithRedirect(firebaseAuth, provider);
         return;

@@ -27,6 +27,14 @@
       "predictiveBackGestureEnabled": false
     },
     "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Insight Analyst to select handwritten data photos.",
+          "cameraPermission": "Allow Insight Analyst to photograph handwritten data.",
+          "microphonePermission": false
+        }
+      ],
       "expo-sharing",
       "expo-web-browser"
     ]

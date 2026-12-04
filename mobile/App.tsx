@@ -1,5 +1,6 @@
 import { StatusBar } from 'expo-status-bar';
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import * as ImagePicker from 'expo-image-picker';
 import {
   ActivityIndicator,
   Alert,
@@ -27,7 +28,9 @@ import {
   type FillOption,
   detectColumnTypes,
 } from './src/analysis';
-import { makeDataset, pickDataset, shareCleanedCsv } from './src/files';
+import { exportExcelWorkbook, makeDataset, pickDataset, shareCleanedCsv } from './src/files';
+import { type PhotoAttachment } from './src/photoImport';
+import { extractTableFromPhoto } from './src/photoOcr';
 import AuthScreen from './src/AuthScreen';
 import { authSetupError, useGoogleAuth } from './src/auth';
 import { loadSyncedWorkspace, saveUserSettings } from './src/cloudSync';
@@ -136,6 +139,7 @@ const QUESTIONS = [
 ];
 
 type Tab = 'overview' | 'insights' | 'data' | 'quality' | 'cleaning';
+type PhotoScan = Pick<PhotoAttachment, 'fileName' | 'mimeType' | 'base64'>;
 
 function ActionButton({
   label,
@@ -201,6 +205,57 @@ function AppLogo({ size = 44 }: { size?: number }) {
       style={{ width: size, height: size }}
       accessibilityLabel="Auto Insights Analytics logo"
     />
+  );
+}
+
+function SourceDataEditor({
+  dataset,
+  onCellChange,
+  rowLimit,
+}: {
+  dataset: Dataset;
+  onCellChange: (rowIndex: number, columnIndex: number, value: string) => void;
+  rowLimit: number;
+}) {
+  const styles = useStyles();
+  return (
+    <ScrollView horizontal showsHorizontalScrollIndicator>
+      <View>
+        <View style={[styles.tableRow, styles.tableHeader]}>
+          {dataset.columns.map((column) => (
+            <Text key={column} style={[styles.tableCell, styles.tableHeaderText]} numberOfLines={1}>{column}</Text>
+          ))}
+        </View>
+        {dataset.rows.slice(0, rowLimit).map((row, rowIndex) => (
+          <View key={`source-row-${rowIndex}`} style={[styles.tableRow, rowIndex % 2 === 1 && styles.tableRowAlternate]}>
+            {row.map((cell, columnIndex) => (
+              <TextInput
+                key={`${rowIndex}-${columnIndex}`}
+                accessibilityLabel={`Edit row ${rowIndex + 1}, column ${columnIndex + 1}`}
+                value={cell === null ? '' : String(cell)}
+                onChangeText={(value) => onCellChange(rowIndex, columnIndex, value)}
+                style={styles.tableEditCell}
+              />
+            ))}
+          </View>
+        ))}
+      </View>
+    </ScrollView>
+  );
+}
+
+function ScanIcon() {
+  const palette = usePalette();
+  return (
+    <Svg width={17} height={17} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M4 8h3l1.5-2h7L17 8h3v11H4z"
+        stroke={palette.accent}
+        strokeWidth={1.7}
+        strokeLinejoin="round"
+      />
+      <Circle cx={12} cy={13} r={3.2} stroke={palette.accent} strokeWidth={1.7} />
+    </Svg>
   );
 }
 
@@ -552,6 +607,13 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
   const [filterModalColumn, setFilterModalColumn] = useState<string | null>(null);
   const [filterSearch, setFilterSearch] = useState('');
   const [aboutVisible, setAboutVisible] = useState(false);
+  const [scanModalVisible, setScanModalVisible] = useState(false);
+  const [scanPhoto, setScanPhoto] = useState<PhotoScan | null>(null);
+  const [scanConsent, setScanConsent] = useState(false);
+  const [scanError, setScanError] = useState('');
+  const [isSourceDataEditing, setIsSourceDataEditing] = useState(false);
+  const [sourceEditRowLimit, setSourceEditRowLimit] = useState(100);
+  const [sourcePhotos, setSourcePhotos] = useState<PhotoAttachment[]>([]);
   const [attendanceThreshold, setAttendanceThreshold] = useState(75);
 
   useEffect(() => {
@@ -639,6 +701,87 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
     : [];
   const visibleFilterOptions = filterOptions.filter((value) => value.toLocaleLowerCase().includes(filterSearch.toLocaleLowerCase()));
 
+  const openPhotoScan = () => {
+    setScanError('');
+    setScanPhoto(null);
+    setScanConsent(false);
+    setScanModalVisible(true);
+  };
+
+  const closePhotoScan = () => {
+    setScanModalVisible(false);
+    setScanPhoto(null);
+    setScanConsent(false);
+    setScanError('');
+  };
+
+  const chooseScanPhoto = async (source: 'camera' | 'library') => {
+    if (!scanConsent) {
+      setScanError('Confirm that you understand on-device OCR can make mistakes and that you will review the results.');
+      return;
+    }
+    setBusy(true);
+    try {
+      setScanError('');
+      let selection: ImagePicker.ImagePickerResult;
+      if (source === 'camera') {
+        const permission = await ImagePicker.requestCameraPermissionsAsync();
+        if (!permission.granted) {
+          setScanError('Allow camera access to take a photo, or choose an existing image instead.');
+          return;
+        }
+        selection = await ImagePicker.launchCameraAsync({
+          mediaTypes: ['images'],
+          base64: true,
+          quality: 0.8,
+        });
+      } else {
+        selection = await ImagePicker.launchImageLibraryAsync({
+          mediaTypes: ['images'],
+          base64: true,
+          quality: 0.8,
+        });
+      }
+      if (selection.canceled) return;
+      const asset = selection.assets[0];
+      if (!asset.base64) throw new Error('The image could not be read. Try another image.');
+      const mimeType = asset.mimeType ?? 'image/jpeg';
+      if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(mimeType)) {
+        throw new Error('Use a JPG, PNG, WEBP, or GIF image for handwritten table scanning.');
+      }
+      const imageSize = asset.fileSize ?? Math.floor(asset.base64.length * 0.75);
+      if (imageSize > 6 * 1024 * 1024) {
+        throw new Error('This image is larger than 6 MB. Choose a smaller or lower-resolution photo.');
+      }
+      const extension = mimeType.split('/')[1] === 'jpeg' ? 'jpg' : mimeType.split('/')[1];
+      const photo: PhotoScan = {
+        fileName: asset.fileName ?? `handwritten_scan_${Date.now()}.${extension}`,
+        mimeType,
+        base64: asset.base64,
+      };
+      setScanPhoto(photo);
+      setScanError('');
+      const dataset = await extractTableFromPhoto(photo.base64, photo.mimeType, asset.uri);
+      setRawDataset(dataset);
+      setSourceName(`scanned_${photo.fileName.replace(/\.[^.]+$/, '')}.xlsx`);
+      setSourcePhotos([{ ...photo, firstDataRow: 2, rowCount: dataset.rows.length }]);
+      setSourceEditRowLimit(100);
+      setFilterStart('');
+      setFilterEnd('');
+      setCategoryFilters({});
+      setAiSummary('');
+      setAiError('');
+      setSyncError('');
+      setIsSourceDataEditing(true);
+      setActiveTab('overview');
+      closePhotoScan();
+    } catch (error) {
+      setScanError(error instanceof Error ? error.message : 'The selected photo could not be opened.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const importFile = async () => {
     try {
       setFileError('');
@@ -647,6 +790,9 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
       if (selected) {
         setRawDataset(selected.dataset);
         setSourceName(selected.name);
+        setSourcePhotos([]);
+        setIsSourceDataEditing(false);
+        setSourceEditRowLimit(100);
         setFilterStart('');
         setFilterEnd('');
         setCategoryFilters({});
@@ -662,11 +808,31 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
     }
   };
 
+  const updateSourceCell = (rowIndex: number, columnIndex: number, value: string) => {
+    setRawDataset((current) => ({
+      ...current,
+      rows: current.rows.map((row, index) => index === rowIndex
+        ? row.map((cell, cellIndex) => cellIndex === columnIndex ? value || null : cell)
+        : row),
+    }));
+  };
+
   const exportFile = async () => {
     try {
       await shareCleanedCsv(analysis.cleaned);
     } catch (error) {
       Alert.alert('Could not export file', error instanceof Error ? error.message : 'The cleaned data could not be shared.');
+    }
+  };
+
+  const exportWorkbook = async (includePhotos = false) => {
+    try {
+      setBusy(true);
+      await exportExcelWorkbook(rawDataset, analysis.cleaned, sourceName, sourcePhotos, includePhotos);
+    } catch (error) {
+      Alert.alert('Could not export Excel file', error instanceof Error ? error.message : 'The workbook could not be exported.');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -814,6 +980,17 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
             <Text style={styles.headerActionText}>
               {!workspaceReady ? 'Loading…' : busy ? 'Opening…' : '+ Import'}
             </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Scan handwritten data"
+            accessibilityHint="Scan a page to replace the current dataset and edit the extracted rows on the dashboard."
+            disabled={busy || !workspaceReady}
+            onPress={openPhotoScan}
+            style={[styles.scanHeaderAction, (busy || !workspaceReady) && styles.buttonDisabled]}
+          >
+            <ScanIcon />
+            <Text style={styles.scanHeaderActionText}>Scan</Text>
           </Pressable>
           <Pressable accessibilityRole="button" onPress={() => { void signOutAccount(); }} style={styles.signOutAction}>
             <Text style={styles.signOutActionText}>Sign out</Text>
@@ -996,12 +1173,40 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
         {activeTab === 'overview' ? (
           <View style={styles.content}>
             <SectionTitle eyebrow="SNAPSHOT" title="Dataset health" />
+            <View style={styles.card}>
+              <Text style={styles.cardEyebrow}>PHOTO TO TABLE</Text>
+              <Text style={styles.cardTitle}>Scan handwritten data</Text>
+              <Text style={styles.cardDescription}>
+                Photograph or upload a page. On-device OCR transcribes it; the extracted table replaces the current dataset and opens in the dashboard editor for review, cleaning, and export.
+              </Text>
+              <ActionButton label="Scan or upload a photo" onPress={openPhotoScan} secondary />
+              {sourcePhotos.length ? (
+                <Text style={styles.scanSourceNote}>
+                  {sourcePhotos.length} source {sourcePhotos.length === 1 ? 'photo is' : 'photos are'} attached for Excel + photo export.
+                </Text>
+              ) : null}
+            </View>
             <View style={styles.statsGrid}>
               <StatCard label="ROWS ANALYZED" value={analysis.cleaned.rows.length.toLocaleString()} note={`${filteredDataset.rows.length.toLocaleString()} filtered · ${rawDataset.rows.length.toLocaleString()} source`} />
               <StatCard label="COLUMNS" value={String(rawDataset.columns.length)} color={palette.blue} />
               <StatCard label="MISSING CELLS" value={analysis.missingAfter.toLocaleString()} note={analysis.missingAfter ? 'review data quality' : 'looking good'} color={analysis.missingAfter ? palette.orange : palette.accent} />
               <StatCard label="DUPLICATE ROWS" value={analysis.duplicatesAfter.toLocaleString()} note="in cleaned data" color={palette.blue} />
             </View>
+            {isSourceDataEditing ? (
+              <View style={styles.card}>
+                <SectionTitle eyebrow="EDIT SCANNED DATA" title="Correct extracted rows" />
+                <Text style={styles.cardDescription}>Edit source cells here. Dashboard charts, insights, and quality metrics update as you make changes.</Text>
+                <SourceDataEditor dataset={rawDataset} onCellChange={updateSourceCell} rowLimit={sourceEditRowLimit} />
+                {rawDataset.rows.length > sourceEditRowLimit ? (
+                  <ActionButton
+                    label={`Show next ${Math.min(100, rawDataset.rows.length - sourceEditRowLimit)} rows to edit`}
+                    onPress={() => setSourceEditRowLimit((limit) => Math.min(limit + 100, rawDataset.rows.length))}
+                    secondary
+                  />
+                ) : null}
+                <ActionButton label="Done editing" onPress={() => setIsSourceDataEditing(false)} secondary />
+              </View>
+            ) : null}
 
             <View style={styles.card}>
               <SectionTitle eyebrow="KEY VISUALS" title="Trends & comparisons" />
@@ -1028,8 +1233,15 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
 
             <View style={styles.card}>
               <SectionTitle eyebrow="CLEANED DATA" title="Export dataset" />
-              <Text style={styles.cardDescription}>Export a cleaned CSV with your selected cleaning options.</Text>
+              <Text style={styles.cardDescription}>Export a cleaned CSV or an Excel workbook with source and cleaned data.</Text>
               <ActionButton label="Share cleaned CSV" onPress={exportFile} secondary />
+              <ActionButton label="Export Excel workbook" onPress={() => { void exportWorkbook(); }} secondary />
+              {sourcePhotos.length ? (
+                <>
+                  <ActionButton label="Export Excel + source photos (.ZIP)" onPress={() => { void exportWorkbook(true); }} secondary />
+                  <Text style={styles.scanSourceNote}>The ZIP contains the Excel workbook and original scan images. The workbook is also available on its own above.</Text>
+                </>
+              ) : null}
             </View>
           </View>
         ) : null}
@@ -1070,10 +1282,11 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
                 ]}
                 onChange={setAiModel}
               />
+              <Text style={styles.filterLabel}>OpenAI API key (optional; summaries only)</Text>
               <TextInput
                 value={apiKey}
                 onChangeText={setApiKey}
-                placeholder="OpenAI API key"
+                placeholder="OpenAI API key for summaries"
                 placeholderTextColor={palette.muted}
                 secureTextEntry
                 autoCapitalize="none"
@@ -1176,28 +1389,57 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
 
         {activeTab === 'data' ? (
           <View style={styles.content}>
-            <SectionTitle eyebrow="CLEANED PREVIEW" title="Your rows" />
+            <SectionTitle
+              eyebrow={isSourceDataEditing ? 'EDIT SOURCE DATA' : 'CLEANED PREVIEW'}
+              title={isSourceDataEditing ? 'Edit your rows' : 'Your rows'}
+            />
             <View style={styles.card}>
-              <Text style={styles.cardDescription}>Showing up to 100 rows after cleaning. Scroll sideways to see every column.</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator>
-                <View>
-                  <View style={[styles.tableRow, styles.tableHeader]}>
-                    {analysis.cleaned.columns.map((column) => (
-                      <Text key={column} style={[styles.tableCell, styles.tableHeaderText]} numberOfLines={1}>{column}</Text>
-                    ))}
-                  </View>
-                  {analysis.cleaned.rows.slice(0, 100).map((row, rowIndex) => (
-                    <View key={`row-${rowIndex}`} style={[styles.tableRow, rowIndex % 2 === 1 && styles.tableRowAlternate]}>
-                      {row.map((cell, columnIndex) => (
-                        <Text key={`${rowIndex}-${columnIndex}`} style={styles.tableCell} numberOfLines={1}>
-                          {cell === null ? '—' : String(cell)}
-                        </Text>
+              <Text style={styles.cardDescription}>
+                {isSourceDataEditing
+                  ? 'Edit source cells below. Dashboard charts, insights, and quality metrics update as you make changes.'
+                  : 'Showing up to 100 rows after cleaning. Scroll sideways to see every column.'}
+              </Text>
+              <ActionButton
+                label={isSourceDataEditing ? 'Done editing' : 'Edit source rows'}
+                onPress={() => setIsSourceDataEditing((editing) => !editing)}
+                secondary
+              />
+              {isSourceDataEditing ? (
+                <SourceDataEditor dataset={rawDataset} onCellChange={updateSourceCell} rowLimit={sourceEditRowLimit} />
+              ) : (
+                <ScrollView horizontal showsHorizontalScrollIndicator>
+                  <View>
+                    <View style={[styles.tableRow, styles.tableHeader]}>
+                      {analysis.cleaned.columns.map((column) => (
+                        <Text key={column} style={[styles.tableCell, styles.tableHeaderText]} numberOfLines={1}>{column}</Text>
                       ))}
                     </View>
-                  ))}
-                </View>
-              </ScrollView>
-              {analysis.cleaned.rows.length > 100 ? <Text style={styles.chartFootnote}>Showing 100 of {analysis.cleaned.rows.length.toLocaleString()} rows.</Text> : null}
+                    {analysis.cleaned.rows.slice(0, 100).map((row, rowIndex) => (
+                      <View key={`row-${rowIndex}`} style={[styles.tableRow, rowIndex % 2 === 1 && styles.tableRowAlternate]}>
+                        {row.map((cell, columnIndex) => (
+                          <Text key={`${rowIndex}-${columnIndex}`} style={styles.tableCell} numberOfLines={1}>
+                            {cell === null ? '—' : String(cell)}
+                          </Text>
+                        ))}
+                      </View>
+                    ))}
+                  </View>
+                </ScrollView>
+              )}
+              {(isSourceDataEditing ? rawDataset.rows.length : analysis.cleaned.rows.length) > 100 ? (
+                <Text style={styles.chartFootnote}>
+                  Showing {isSourceDataEditing
+                    ? `${Math.min(sourceEditRowLimit, rawDataset.rows.length)} of ${rawDataset.rows.length.toLocaleString()}`
+                    : `the first 100 of ${analysis.cleaned.rows.length.toLocaleString()}`} rows.
+                </Text>
+              ) : null}
+              {isSourceDataEditing && rawDataset.rows.length > sourceEditRowLimit ? (
+                <ActionButton
+                  label={`Show next ${Math.min(100, rawDataset.rows.length - sourceEditRowLimit)} rows to edit`}
+                  onPress={() => setSourceEditRowLimit((limit) => Math.min(limit + 100, rawDataset.rows.length))}
+                  secondary
+                />
+              ) : null}
               <ActionButton label="Share cleaned CSV" onPress={exportFile} />
             </View>
           </View>
@@ -1374,6 +1616,72 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
           </View>
         </ScrollView>
         <Modal
+          visible={scanModalVisible}
+          transparent
+          animationType="slide"
+          onRequestClose={closePhotoScan}
+        >
+          <View style={styles.modalBackdrop}>
+            <View style={[styles.modalCard, styles.scanModalCard]}>
+              <ScrollView keyboardShouldPersistTaps="handled">
+                <Text style={styles.cardEyebrow}>PHOTO TO TABLE</Text>
+                <Text style={styles.modalTitle}>Scan handwritten data</Text>
+                <Text style={styles.cardDescription}>
+                  Confirm the notice, then choose or take a photo to scan it automatically. The extracted table replaces the current dataset and opens in the dashboard editor.
+                </Text>
+                <View style={styles.scanConsentRow}>
+                  <Switch
+                    value={scanConsent}
+                    onValueChange={setScanConsent}
+                    trackColor={{ false: palette.border, true: palette.accent }}
+                    thumbColor={palette.surface}
+                    accessibilityLabel="Confirm that I will review the on-device OCR transcription"
+                  />
+                  <Text style={styles.scanConsentText}>
+                    I understand on-device OCR may misread handwriting, and I will review the extracted data before using or exporting it.
+                  </Text>
+                </View>
+                <Text style={styles.scanPrivacyNote}>
+                  No OpenAI key is needed. The photo stays on this device and is not sent to Insight Analyst, Firebase, or OpenAI. On web, the OCR engine and English language data may be downloaded. Handwriting recognition can be inaccurate; review and correct the table before exporting. Original photos remain in this session and can be included in the Excel + photos ZIP export.
+                </Text>
+                <View style={styles.scanSourceActions}>
+                  <ActionButton
+                    label={busy ? 'Scanning…' : 'Take photo & scan'}
+                    onPress={() => { void chooseScanPhoto('camera'); }}
+                    secondary
+                    disabled={busy || !scanConsent}
+                  />
+                  <ActionButton
+                    label={busy ? 'Scanning…' : 'Upload photo & scan'}
+                    onPress={() => { void chooseScanPhoto('library'); }}
+                    secondary
+                    disabled={busy || !scanConsent}
+                  />
+                </View>
+                {busy ? (
+                  <View style={styles.scanProgress}>
+                    <ActivityIndicator color={palette.accent} />
+                    <Text style={styles.scanReviewNote}>Reading the photo and preparing the dataset…</Text>
+                  </View>
+                ) : null}
+                {scanPhoto ? (
+                  <>
+                    <Image
+                      source={{ uri: `data:${scanPhoto.mimeType};base64,${scanPhoto.base64}` }}
+                      resizeMode="contain"
+                      style={styles.scanPreview}
+                      accessibilityLabel={`Selected source image: ${scanPhoto.fileName}`}
+                    />
+                    <Text style={styles.scanFileName}>{scanPhoto.fileName}</Text>
+                  </>
+                ) : null}
+                {scanError ? <Text style={styles.errorText}>{scanError}</Text> : null}
+                <ActionButton label="Cancel" onPress={closePhotoScan} secondary disabled={busy} />
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+        <Modal
           visible={aboutVisible}
           transparent
           animationType="slide"
@@ -1390,7 +1698,7 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
               </View>
               <Text style={styles.aboutTagline}>A clearer view of your data</Text>
               <Text style={styles.cardDescription}>
-                Insight Analyst turns spreadsheets into useful summaries, visual insights, and cleaned exports.
+                Insight Analyst turns spreadsheets and handwritten table photos into useful summaries, visual insights, and cleaned exports.
               </Text>
               <View style={styles.aboutFeatureList}>
                 {[
@@ -1405,7 +1713,7 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
                 ))}
               </View>
               <Text style={styles.aboutPrivacyNote}>
-                Imported datasets stay on your device. Preferences sync to your Firebase account. Optional AI summaries send calculated statistics, column names and types, findings, and cleaning actions to OpenAI—not the original dataset rows.
+                Datasets and photo transcription stay on your device; preferences sync to Firebase. The web OCR engine may download language data, but the selected image is not sent to an OCR service. Source photos stay in the current session and can be exported with the workbook. AI summaries send calculated statistics and findings, not original dataset rows.
               </Text>
               <Text style={styles.aboutCredit}>Built by Nayan Gharat</Text>
               <ActionButton label="Close" onPress={() => setAboutVisible(false)} secondary />
@@ -1463,6 +1771,16 @@ function createStyles(palette: Palette) {
     aboutFeatureText: { flex: 1, color: palette.text, fontSize: 12, lineHeight: 19 },
     aboutPrivacyNote: { color: palette.muted, backgroundColor: palette.accentSoft, borderRadius: 12, padding: 12, fontSize: 11, lineHeight: 17, marginBottom: 12 },
     aboutCredit: { color: palette.muted, fontSize: 11, fontWeight: '700', marginBottom: 14 },
+    scanModalCard: { maxHeight: '92%' },
+    scanSourceActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 9, marginBottom: 12 },
+    scanProgress: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingVertical: 12 },
+    scanPreview: { width: '100%', height: 190, backgroundColor: palette.surfaceRaised, borderRadius: 12, marginBottom: 8 },
+    scanFileName: { color: palette.muted, fontSize: 11, marginBottom: 12 },
+    scanConsentRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginVertical: 8 },
+    scanConsentText: { flex: 1, color: palette.text, fontSize: 11, lineHeight: 16 },
+    scanPrivacyNote: { color: palette.orange, fontSize: 11, lineHeight: 16, marginBottom: 12 },
+    scanReviewNote: { color: palette.muted, fontSize: 11, lineHeight: 16 },
+    scanSourceNote: { color: palette.muted, fontSize: 10, lineHeight: 15, marginTop: 9 },
     topBar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: palette.border, backgroundColor: palette.surface },
     brandMark: { width: 44, height: 44 },
     brandCopy: { marginLeft: 12, flex: 1 },
@@ -1470,6 +1788,8 @@ function createStyles(palette: Palette) {
     brandSubtitle: { color: palette.muted, fontSize: 8, letterSpacing: 1, marginTop: 4, fontWeight: '800' },
     headerAction: { paddingVertical: 11, paddingHorizontal: 14, borderRadius: 12, backgroundColor: palette.accent, minWidth: 82, alignItems: 'center' },
     headerActionText: { color: palette.background, fontSize: 12, fontWeight: '800' },
+    scanHeaderAction: { minHeight: 40, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, paddingHorizontal: 9, borderRadius: 11, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.accentSoft },
+    scanHeaderActionText: { color: palette.accent, fontSize: 11, fontWeight: '800' },
     signOutAction: { paddingVertical: 9, paddingHorizontal: 8, marginLeft: 5 },
     signOutActionText: { color: palette.muted, fontSize: 10, fontWeight: '700' },
     themeAction: { paddingVertical: 10, paddingHorizontal: 10, borderRadius: 11, borderWidth: 1, borderColor: palette.border, marginRight: 8, backgroundColor: palette.surfaceRaised },
@@ -1536,6 +1856,7 @@ function createStyles(palette: Palette) {
     tableHeader: { backgroundColor: palette.surfaceRaised, borderTopLeftRadius: 8, borderTopRightRadius: 8 },
     tableRowAlternate: { backgroundColor: palette.surfaceRaised },
     tableCell: { color: palette.text, width: 112, paddingHorizontal: 9, fontSize: 11 },
+    tableEditCell: { color: palette.text, width: 112, minHeight: 38, borderWidth: 1, borderColor: palette.border, borderRadius: 6, backgroundColor: palette.surface, paddingHorizontal: 8, paddingVertical: 6, fontSize: 11 },
     tableHeaderText: { color: palette.accent, fontWeight: '800' },
     switchRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderTopColor: palette.border, paddingVertical: 13 },
     switchCopy: { flex: 1, paddingRight: 10 },
