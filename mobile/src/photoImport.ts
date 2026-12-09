@@ -165,6 +165,29 @@ export type OcrPipeTable = {
   rows: Array<{ line: OcrLine; cells: string[] }>;
 };
 
+export type OcrAlignedTable = {
+  positions: number[];
+  tolerance: number;
+  rows: Array<{ line: OcrLine; cells: string[] }>;
+};
+
+export function findOcrAlignedTable(lines: OcrLine[]): OcrAlignedTable | null {
+  const positionedLines = groupPositionedLines(lines);
+  const layout = findColumnStarts(positionedLines);
+  if (!layout) return null;
+
+  const rows = positionedLines
+    .map((line) => ({
+      line,
+      cells: cellsFromAlignedLine(line, layout.positions, layout.tolerance),
+    }))
+    .filter(({ line }) =>
+      /[a-z0-9]/i.test(line.text) || line.words?.some((word) => /[a-z0-9]/i.test(word.text)),
+    )
+    .filter(({ cells }) => cells.some((cell) => cell.length > 0));
+  return { ...layout, rows };
+}
+
 export function findOcrPipeTable(lines: OcrLine[]): OcrPipeTable | null {
   const positionedLines = groupPositionedLines(lines);
   const boundaries = findPipeBoundaries(positionedLines);
@@ -255,14 +278,9 @@ export function buildDatasetFromOcrLines(lines: OcrLine[]): Dataset {
     return makeDataset([headers, ...dataRows]);
   }
 
-  const columnLayout = findColumnStarts(positionedLines);
-  const recognizedRows = positionedLines
-    .map((line) => ({
-      line,
-      cells: columnLayout
-        ? cellsFromAlignedLine(line, columnLayout.positions, columnLayout.tolerance)
-        : cellsFromLine(line),
-    }))
+  const alignedTable = findOcrAlignedTable(positionedLines);
+  const recognizedRows = alignedTable?.rows ?? positionedLines
+    .map((line) => ({ line, cells: cellsFromLine(line) }))
     .filter(({ line }) =>
       /[a-z0-9]/i.test(line.text) || line.words?.some((word) => /[a-z0-9]/i.test(word.text)),
     )
@@ -271,14 +289,14 @@ export function buildDatasetFromOcrLines(lines: OcrLine[]): Dataset {
     throw new Error('No readable text was found. Try a clearer, closer photo with better lighting.');
   }
 
-  if (columnLayout) {
+  if (alignedTable) {
     const dataStartIndex = recognizedRows.findIndex((_, index) =>
       recognizedRows.slice(index, index + 3).length === 3 &&
       recognizedRows.slice(index, index + 3).every(({ cells }) => /^\d{4,6}$/.test(cells[0] ?? '')),
     );
     if (dataStartIndex >= 0) {
       const headerRows = recognizedRows.slice(Math.max(0, dataStartIndex - 2), dataStartIndex);
-      const headers = columnLayout.positions.map((_, columnIndex) => {
+      const headers = alignedTable.positions.map((_, columnIndex) => {
         const labels = [...new Set(headerRows
           .map(({ cells }) => cells[columnIndex])
           .filter((cell): cell is string => Boolean(cell)))];
