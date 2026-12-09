@@ -43,7 +43,7 @@ Google sign-in is required. Only workspace preferences sync to the signed-in use
    npx firebase-tools deploy --only firestore:rules
    ```
 
-5. Restart Expo after editing `.env`. Add your local development host and production web domain to Firebase Authentication's authorized domains. Web sign-in uses Firebase's redirect flow; Firebase manages its OAuth callback. Native Google sign-in requires OAuth client IDs configured for the app identifiers above.
+5. Restart Expo after editing `.env`. Add your local development host and production web domain to Firebase Authentication's authorized domains. On web, Google sign-in opens Firebase Authentication's popup flow, so allow popups for the app. On Android and iOS, sign-in uses Expo Auth Session and exchanges the Google ID token with Firebase; configure the matching OAuth client IDs for the app identifiers above.
 
 ## Photo scanning
 
@@ -57,7 +57,7 @@ Handwriting recognition and automatic column reconstruction can be inaccurate. A
 
 ## Deploy the web app
 
-The production site uses Firebase Hosting so Firebase Auth's redirect handler remains on the same site. The configured project is `auto-insight-analys` in `mobile/.firebaserc`.
+The production site uses Firebase Hosting. Web sign-in uses Firebase Authentication's popup flow rather than a redirect back to the app. The configured project is `auto-insight-analys` in `mobile/.firebaserc`.
 
 1. From the repository root, build the static web app and sign in to Firebase CLI:
 
@@ -90,7 +90,7 @@ For Google Auth Platform branding, use the production home page and the policy p
 - Use the included `sales_demo.csv` dataset or filter an imported dataset by date and category.
 - Automatically detect numeric, categorical, and date columns.
 - Switch between light and dark appearance.
-- Sign in with Google and sync workspace preferences through Firebase while keeping datasets on the device.
+- Sign in with Google using Firebase Authentication (popup on web and native OAuth on Android/iOS), and sync workspace preferences while keeping datasets on the device.
 - Configure duplicate removal and numeric, categorical, and date missing-value handling.
 - Review the dashboard, ML insights, data quality, data preview, and cleaning report.
 - View a simplified dashboard with up to two charts highlighting date trends or category comparisons.
