@@ -63,7 +63,8 @@ export async function extractTableFromPhoto(
           const isNumericColumn = numericColumns[columnIndex];
           const isMultiwordText = originalCell.trim().split(/\s+/).length >= 2 &&
             /[a-z]/i.test(originalCell);
-          if (rowIndex > 0 && (isNumericColumn || isMultiwordText)) {
+          const isTextHeader = rowIndex === 0 && /[a-z]/i.test(originalCell);
+          if (isTextHeader || (rowIndex > 0 && (isNumericColumn || isMultiwordText))) {
             const left = columnIndex === 0
               ? firstColumnLeft
               : Math.ceil(pipeTable.boundaries[columnIndex - 1] + 2);
@@ -74,7 +75,7 @@ export async function extractTableFromPhoto(
               await worker.setParameters({
                 tessedit_pageseg_mode: PSM.SINGLE_LINE,
                 preserve_interword_spaces: '1',
-                tessedit_char_whitelist: isNumericColumn ? '0123456789.,-' : '',
+                tessedit_char_whitelist: rowIndex > 0 && isNumericColumn ? '0123456789.,-' : '',
               });
               const cellResult = await worker.recognize(
                 image,
@@ -83,11 +84,15 @@ export async function extractTableFromPhoto(
               );
               const candidate = cellResult.data.text
                 .replace(/\s+/g, ' ')
+                .replace(/\s*_\s*/g, '_')
                 .replace(/\s+([.,-])/g, '$1')
                 .replace(/([.,-])\s+/g, '$1')
+                .replace(/\|/g, '')
                 .trim();
-              const isValidCandidate = isNumericColumn
+              const isValidCandidate = rowIndex > 0 && isNumericColumn
                 ? /^[0-9][0-9.,-]*$/.test(candidate)
+                : isTextHeader
+                  ? /[a-z]{2}/i.test(candidate)
                 : /[a-z]{2}/i.test(candidate) &&
                   candidate.split(/\s+/).length >= Math.max(2, originalCell.trim().split(/\s+/).length - 1);
               if (isValidCandidate) cell = candidate;
@@ -108,6 +113,18 @@ export async function extractTableFromPhoto(
           }];
         });
         refinedLines.push({ text: refinedCells.join(' '), words: wordsForLine });
+      }
+
+      const headerHasUnderscore = pipeTable.rows[0].cells.some((cell) => cell.includes('_'));
+      if (headerHasUnderscore && refinedLines[0]) {
+        const headerWords = refinedLines[0].words ?? [];
+        const normalizedHeaders = headerWords.map(({ text }) => text.replace(/\s+/g, '_'));
+        if (normalizedHeaders.every((header) => /^[A-Za-z][A-Za-z0-9_]*$/.test(header))) {
+          refinedLines[0] = {
+            text: normalizedHeaders.join(' '),
+            words: headerWords.map((word, index) => ({ ...word, text: normalizedHeaders[index] })),
+          };
+        }
       }
 
       return buildDatasetFromOcrLines(refinedLines);
