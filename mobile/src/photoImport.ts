@@ -12,6 +12,7 @@ export type PhotoAttachment = {
 export type OcrWord = {
   text: string;
   bbox: { x0: number; x1: number; y0: number; y1: number };
+  confidence?: number;
 };
 
 export type OcrLine = {
@@ -22,10 +23,11 @@ export type OcrLine = {
 export type OcrBlock = {
   text: string;
   bbox: OcrWord['bbox'];
+  confidence?: number;
 };
 
 export function groupOcrBlocksIntoLines(blocks: OcrBlock[]): OcrLine[] {
-  const positionedWords = blocks.flatMap(({ text, bbox }) => {
+  const positionedWords = blocks.flatMap(({ text, bbox, confidence }) => {
     const segments = text.split(/\r?\n/).map((segment) => segment.trim()).filter(Boolean);
     if (!segments.length) return [];
     const lineHeight = (bbox.y1 - bbox.y0) / segments.length;
@@ -34,6 +36,7 @@ export function groupOcrBlocksIntoLines(blocks: OcrBlock[]): OcrLine[] {
       return {
         text: segment,
         bbox: { ...bbox, y0, y1: y0 + lineHeight },
+        confidence,
       };
     });
   }).sort((left, right) =>
@@ -65,7 +68,7 @@ export function groupOcrBlocksIntoLines(blocks: OcrBlock[]): OcrLine[] {
 function groupPositionedLines(lines: OcrLine[]): OcrLine[] {
   const words = lines.flatMap((line) => line.words ?? []);
   return words.length
-    ? groupOcrBlocksIntoLines(words.map(({ text, bbox }) => ({ text, bbox })))
+    ? groupOcrBlocksIntoLines(words.map(({ text, bbox, confidence }) => ({ text, bbox, confidence })))
     : lines;
 }
 
