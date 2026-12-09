@@ -75,10 +75,7 @@ The production site uses Firebase Hosting. Web sign-in uses Firebase Authenticat
 
    This command does not deploy Firestore rules or Cloud Functions. Photo OCR does not require billing. If Firebase asks to upgrade the plan, stop and review the prompt rather than enabling billing automatically.
 
-The deployed site is available at:
-
-- `https://auto-insight-analys.firebaseapp.com`
-- `https://auto-insight-analys.web.app`
+The primary production URL is [https://auto-insight-analys.web.app](https://auto-insight-analys.web.app). The Firebase Hosting alias is [https://auto-insight-analys.firebaseapp.com](https://auto-insight-analys.firebaseapp.com).
 
 For Google Auth Platform branding, use the production home page and the policy pages at `/privacy.html` and `/terms.html`. Add `auto-insight-analys.firebaseapp.com` to Firebase Authentication's authorized domains, then publish the OAuth app from Google Auth Platform → Audience. Firebase Hosting has plan quotas; review Firebase's current limits before high-traffic use.
 
