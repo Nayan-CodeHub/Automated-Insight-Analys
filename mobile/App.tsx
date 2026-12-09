@@ -609,6 +609,7 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
   const [aboutVisible, setAboutVisible] = useState(false);
   const [scanModalVisible, setScanModalVisible] = useState(false);
   const [scanPhoto, setScanPhoto] = useState<PhotoScan | null>(null);
+  const [scanReviewDataset, setScanReviewDataset] = useState<Dataset | null>(null);
   const [scanConsent, setScanConsent] = useState(false);
   const [scanError, setScanError] = useState('');
   const [isSourceDataEditing, setIsSourceDataEditing] = useState(false);
@@ -711,6 +712,7 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
   const closePhotoScan = () => {
     setScanModalVisible(false);
     setScanPhoto(null);
+    setScanReviewDataset(null);
     setScanConsent(false);
     setScanError('');
   };
@@ -733,13 +735,13 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
         selection = await ImagePicker.launchCameraAsync({
           mediaTypes: ['images'],
           base64: true,
-          quality: 0.8,
+          quality: 1,
         });
       } else {
         selection = await ImagePicker.launchImageLibraryAsync({
           mediaTypes: ['images'],
           base64: true,
-          quality: 0.8,
+          quality: 1,
         });
       }
       if (selection.canceled) return;
@@ -747,7 +749,7 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
       if (!asset.base64) throw new Error('The image could not be read. Try another image.');
       const mimeType = asset.mimeType ?? 'image/jpeg';
       if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(mimeType)) {
-        throw new Error('Use a JPG, PNG, WEBP, or GIF image for handwritten table scanning.');
+        throw new Error('Use a JPG, PNG, WEBP, or GIF image for table scanning.');
       }
       const imageSize = asset.fileSize ?? Math.floor(asset.base64.length * 0.75);
       if (imageSize > 6 * 1024 * 1024) {
@@ -755,31 +757,46 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
       }
       const extension = mimeType.split('/')[1] === 'jpeg' ? 'jpg' : mimeType.split('/')[1];
       const photo: PhotoScan = {
-        fileName: asset.fileName ?? `handwritten_scan_${Date.now()}.${extension}`,
+        fileName: asset.fileName ?? `table_scan_${Date.now()}.${extension}`,
         mimeType,
         base64: asset.base64,
       };
       setScanPhoto(photo);
+      setScanReviewDataset(null);
       setScanError('');
       const dataset = await extractTableFromPhoto(photo.base64, photo.mimeType, asset.uri);
-      setRawDataset(dataset);
-      setSourceName(`scanned_${photo.fileName.replace(/\.[^.]+$/, '')}.xlsx`);
-      setSourcePhotos([{ ...photo, firstDataRow: 2, rowCount: dataset.rows.length }]);
+      setScanReviewDataset(dataset);
       setSourceEditRowLimit(100);
-      setFilterStart('');
-      setFilterEnd('');
-      setCategoryFilters({});
-      setAiSummary('');
-      setAiError('');
-      setSyncError('');
-      setIsSourceDataEditing(true);
-      setActiveTab('overview');
-      closePhotoScan();
     } catch (error) {
       setScanError(error instanceof Error ? error.message : 'The selected photo could not be opened.');
     } finally {
       setBusy(false);
     }
+  };
+
+  const updateScanReviewCell = (rowIndex: number, columnIndex: number, value: string) => {
+    setScanReviewDataset((current) => current ? ({
+      ...current,
+      rows: current.rows.map((row, index) => index === rowIndex
+        ? row.map((cell, cellIndex) => cellIndex === columnIndex ? value || null : cell)
+        : row),
+    }) : current);
+  };
+
+  const confirmPhotoScan = () => {
+    if (!scanPhoto || !scanReviewDataset) return;
+    setRawDataset(scanReviewDataset);
+    setSourceName(`scanned_${scanPhoto.fileName.replace(/\.[^.]+$/, '')}.xlsx`);
+    setSourcePhotos([{ ...scanPhoto, firstDataRow: 2, rowCount: scanReviewDataset.rows.length }]);
+    setFilterStart('');
+    setFilterEnd('');
+    setCategoryFilters({});
+    setAiSummary('');
+    setAiError('');
+    setSyncError('');
+    setIsSourceDataEditing(true);
+    setActiveTab('overview');
+    closePhotoScan();
   };
 
   const importFile = async () => {
@@ -983,8 +1000,8 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
           </Pressable>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Scan handwritten data"
-            accessibilityHint="Scan a page to replace the current dataset and edit the extracted rows on the dashboard."
+            accessibilityLabel="Scan a table photo"
+            accessibilityHint="Scan a table photo, review and correct the extracted cells, then import it into the dashboard."
             disabled={busy || !workspaceReady}
             onPress={openPhotoScan}
             style={[styles.scanHeaderAction, (busy || !workspaceReady) && styles.buttonDisabled]}
@@ -1175,7 +1192,7 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
             <SectionTitle eyebrow="SNAPSHOT" title="Dataset health" />
             <View style={styles.card}>
               <Text style={styles.cardEyebrow}>PHOTO TO TABLE</Text>
-              <Text style={styles.cardTitle}>Scan handwritten data</Text>
+              <Text style={styles.cardTitle}>Scan a table photo</Text>
               <Text style={styles.cardDescription}>
                 Photograph or upload a page. On-device OCR transcribes it; the extracted table replaces the current dataset and opens in the dashboard editor for review, cleaning, and export.
               </Text>
@@ -1624,59 +1641,109 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
           <View style={styles.modalBackdrop}>
             <View style={[styles.modalCard, styles.scanModalCard]}>
               <ScrollView keyboardShouldPersistTaps="handled">
-                <Text style={styles.cardEyebrow}>PHOTO TO TABLE</Text>
-                <Text style={styles.modalTitle}>Scan handwritten data</Text>
-                <Text style={styles.cardDescription}>
-                  Confirm the notice, then choose or take a photo to scan it automatically. The extracted table replaces the current dataset and opens in the dashboard editor.
-                </Text>
-                <View style={styles.scanConsentRow}>
-                  <Switch
-                    value={scanConsent}
-                    onValueChange={setScanConsent}
-                    trackColor={{ false: palette.border, true: palette.accent }}
-                    thumbColor={palette.surface}
-                    accessibilityLabel="Confirm that I will review the on-device OCR transcription"
-                  />
-                  <Text style={styles.scanConsentText}>
-                    I understand on-device OCR may misread handwriting, and I will review the extracted data before using or exporting it.
-                  </Text>
-                </View>
-                <Text style={styles.scanPrivacyNote}>
-                  No OpenAI key is needed. The photo stays on this device and is not sent to Insight Analyst, Firebase, or OpenAI. On web, the OCR engine and English language data may be downloaded. Handwriting recognition can be inaccurate; review and correct the table before exporting. Original photos remain in this session and can be included in the Excel + photos ZIP export.
-                </Text>
-                <View style={styles.scanSourceActions}>
-                  <ActionButton
-                    label={busy ? 'Scanning…' : 'Take photo & scan'}
-                    onPress={() => { void chooseScanPhoto('camera'); }}
-                    secondary
-                    disabled={busy || !scanConsent}
-                  />
-                  <ActionButton
-                    label={busy ? 'Scanning…' : 'Upload photo & scan'}
-                    onPress={() => { void chooseScanPhoto('library'); }}
-                    secondary
-                    disabled={busy || !scanConsent}
-                  />
-                </View>
-                {busy ? (
-                  <View style={styles.scanProgress}>
-                    <ActivityIndicator color={palette.accent} />
-                    <Text style={styles.scanReviewNote}>Reading the photo and preparing the dataset…</Text>
-                  </View>
-                ) : null}
-                {scanPhoto ? (
+                {scanReviewDataset && scanPhoto ? (
                   <>
+                    <Text style={styles.cardEyebrow}>CHECK BEFORE IMPORT</Text>
+                    <Text style={styles.modalTitle}>Review scanned table</Text>
+                    <Text style={styles.cardDescription}>
+                      Compare the cells with the photo and tap any value to correct it. Your current dataset will not change until you import this table.
+                    </Text>
                     <Image
                       source={{ uri: `data:${scanPhoto.mimeType};base64,${scanPhoto.base64}` }}
                       resizeMode="contain"
                       style={styles.scanPreview}
-                      accessibilityLabel={`Selected source image: ${scanPhoto.fileName}`}
+                      accessibilityLabel={`Source image to compare with extracted table: ${scanPhoto.fileName}`}
                     />
-                    <Text style={styles.scanFileName}>{scanPhoto.fileName}</Text>
+                    <Text style={styles.scanReviewNote}>
+                      {scanReviewDataset.rows.length} rows · {scanReviewDataset.columns.length} columns · {
+                        scanReviewDataset.rows.reduce(
+                          (count, row) => count + row.filter((cell) => cell === null || cell === '').length,
+                          0,
+                        )
+                      } blank cells. Check names, numbers, and dates against the image.
+                    </Text>
+                    <SourceDataEditor
+                      dataset={scanReviewDataset}
+                      onCellChange={updateScanReviewCell}
+                      rowLimit={sourceEditRowLimit}
+                    />
+                    {scanReviewDataset.rows.length > sourceEditRowLimit ? (
+                      <ActionButton
+                        label={`Show next ${Math.min(100, scanReviewDataset.rows.length - sourceEditRowLimit)} rows`}
+                        onPress={() => setSourceEditRowLimit((limit) => Math.min(limit + 100, scanReviewDataset.rows.length))}
+                        secondary
+                      />
+                    ) : null}
+                    <ActionButton label="Import table into dashboard" onPress={confirmPhotoScan} disabled={busy} />
+                    <ActionButton
+                      label="Scan a different photo"
+                      onPress={() => {
+                        setScanReviewDataset(null);
+                        setScanPhoto(null);
+                        setScanError('');
+                      }}
+                      secondary
+                      disabled={busy}
+                    />
+                    <ActionButton label="Cancel scan" onPress={closePhotoScan} secondary disabled={busy} />
                   </>
-                ) : null}
-                {scanError ? <Text style={styles.errorText}>{scanError}</Text> : null}
-                <ActionButton label="Cancel" onPress={closePhotoScan} secondary disabled={busy} />
+                ) : (
+                  <>
+                    <Text style={styles.cardEyebrow}>PHOTO TO TABLE</Text>
+                    <Text style={styles.modalTitle}>Scan a table photo</Text>
+                    <Text style={styles.cardDescription}>
+                      Choose or take a clear photo. Review and correct the extracted table before importing it into your dashboard.
+                    </Text>
+                    <View style={styles.scanConsentRow}>
+                      <Switch
+                        value={scanConsent}
+                        onValueChange={setScanConsent}
+                        trackColor={{ false: palette.border, true: palette.accent }}
+                        thumbColor={palette.surface}
+                        accessibilityLabel="Confirm that I will review the on-device OCR transcription"
+                      />
+                      <Text style={styles.scanConsentText}>
+                        I understand text recognition can misread printed text or handwriting, and I will check the extracted table before importing it.
+                      </Text>
+                    </View>
+                    <Text style={styles.scanPrivacyNote}>
+                      The photo is read on this device and is not sent to Insight Analyst, Firebase, or OpenAI. On web, OCR software and English language data may be downloaded. Keep the image clear, straight, and well lit for better results.
+                    </Text>
+                    <View style={styles.scanSourceActions}>
+                      <ActionButton
+                        label={busy ? 'Scanning…' : 'Take photo & scan'}
+                        onPress={() => { void chooseScanPhoto('camera'); }}
+                        secondary
+                        disabled={busy || !scanConsent}
+                      />
+                      <ActionButton
+                        label={busy ? 'Scanning…' : 'Upload photo & scan'}
+                        onPress={() => { void chooseScanPhoto('library'); }}
+                        secondary
+                        disabled={busy || !scanConsent}
+                      />
+                    </View>
+                    {busy ? (
+                      <View style={styles.scanProgress}>
+                        <ActivityIndicator color={palette.accent} />
+                        <Text style={styles.scanReviewNote}>Reading the photo and preparing a table to review…</Text>
+                      </View>
+                    ) : null}
+                    {scanPhoto ? (
+                      <>
+                        <Image
+                          source={{ uri: `data:${scanPhoto.mimeType};base64,${scanPhoto.base64}` }}
+                          resizeMode="contain"
+                          style={styles.scanPreview}
+                          accessibilityLabel={`Selected source image: ${scanPhoto.fileName}`}
+                        />
+                        <Text style={styles.scanFileName}>{scanPhoto.fileName}</Text>
+                      </>
+                    ) : null}
+                    {scanError ? <Text style={styles.errorText}>{scanError}</Text> : null}
+                    <ActionButton label="Cancel" onPress={closePhotoScan} secondary disabled={busy} />
+                  </>
+                )}
               </ScrollView>
             </View>
           </View>
@@ -1698,7 +1765,7 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
               </View>
               <Text style={styles.aboutTagline}>A clearer view of your data</Text>
               <Text style={styles.cardDescription}>
-                Insight Analyst turns spreadsheets and handwritten table photos into useful summaries, visual insights, and cleaned exports.
+                Insight Analyst turns spreadsheets and table photos into useful summaries, visual insights, and cleaned exports.
               </Text>
               <View style={styles.aboutFeatureList}>
                 {[

@@ -14,7 +14,7 @@ export async function extractTableFromPhoto(
       tessedit_pageseg_mode: PSM.SPARSE_TEXT,
       preserve_interword_spaces: '1',
     });
-    const result = await worker.recognize(image, {}, { blocks: true });
+    const result = await worker.recognize(image, { rotateAuto: true }, { blocks: true });
     const lines: OcrLine[] = result.data.blocks?.flatMap((block) =>
       block.paragraphs.flatMap((paragraph) =>
         paragraph.lines.map((line) => ({
@@ -79,7 +79,10 @@ export async function extractTableFromPhoto(
               });
               const cellResult = await worker.recognize(
                 image,
-                { rectangle: { left, top, width: right - left, height: cropHeight } },
+                {
+                  rectangle: { left, top, width: right - left, height: cropHeight },
+                  rotateRadians: result.data.rotateRadians ?? 0,
+                },
                 { blocks: true },
               );
               const candidate = cellResult.data.text
