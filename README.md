@@ -1,6 +1,6 @@
 # Insight Analyst
 
-Insight Analyst is an Expo web and mobile app for importing, cleaning, analyzing, and exporting datasets. It can also turn a photo of a table into editable data. Local analysis and photo OCR run on the device; datasets and photos are not uploaded to Firebase. An optional OpenAI image-extraction retry sends the photo directly to OpenAI only after separate consent.
+Insight Analyst is an Expo web and mobile app for importing, cleaning, analyzing, and exporting datasets. It can also turn a photo of a table into editable data. The live web app is available at [auto-insight-analys.web.app](https://auto-insight-analys.web.app). Local analysis and photo OCR run on the device; datasets and photos are not uploaded to Firebase. An optional OpenAI image-extraction retry sends the photo directly to OpenAI only after separate consent.
 
 ## Run the web app
 
@@ -50,7 +50,7 @@ Google sign-in is required. Only workspace preferences sync to the signed-in use
 Local photo scanning does not need an OpenAI API key, Firebase Functions, or a billing-plan upgrade.
 
 1. Choose **Scan handwritten data**, confirm the review notice, and capture or upload one page.
-2. OCR runs locally. In the web app, Tesseract.js may download its worker and English language data from a CDN on the first scan; the selected image itself stays in the browser. Native development builds use ML Kit on Android and Apple Vision on iOS.
+2. OCR runs locally. In the web app, clear ruled tables are segmented by detected grid lines and recognized cell by cell; other layouts use OCR-position reconstruction. Tesseract.js may download its worker and English language data from a CDN on the first scan; the selected image itself stays in the browser. Native development builds use ML Kit on Android and Apple Vision on iOS.
 3. If the local result needs improvement, you can separately consent to send the photo directly to OpenAI using your own API key. The AI fallback supports general tables and invoice fields/line items, and may incur OpenAI API charges. The image is not sent until you enable consent and press the retry button.
 4. Review the extracted table before importing. On wide screens, the source photo and editable table appear side by side; blank cells and available low-confidence or merged-span markers are highlighted. Correct the rows before importing them into the dashboard. The optional ZIP export includes the original scan photo.
 
@@ -91,6 +91,7 @@ For Google Auth Platform branding, use the production home page and the policy p
 - Sign in with Google using Firebase Authentication (popup on web and native OAuth on Android/iOS), and sync workspace preferences while keeping datasets on the device.
 - Configure duplicate removal and numeric, categorical, and date missing-value handling.
 - Review the dashboard, ML insights, data quality, data preview, and cleaning report.
+- Compare the original imported or scanned data with the edited, cleaned result; edits appear only in the after-cleaning view.
 - View a simplified dashboard with up to two charts highlighting date trends or category comparisons.
 - Explore correlations, IQR outliers, K-means group summaries, generated findings, and the student-attendance watchlist when matching columns are present.
 - Ask preset questions about the cleaned dataset.
