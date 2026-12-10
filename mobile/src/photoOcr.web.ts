@@ -1,22 +1,138 @@
 import { createWorker, PSM } from 'tesseract.js';
-import type { Dataset } from './analysis';
 import {
   buildDatasetFromOcrLines,
+  createPhotoScanResult,
   findOcrAlignedTable,
   findOcrPipeTable,
   type OcrLine,
   type OcrWord,
+  type PhotoScanResult,
+  type ScanCellWarning,
 } from './photoImport';
 import { makeDataset } from './files';
+
+type PixelTableGrid = {
+  xLines: number[];
+  yLines: number[];
+};
+
+function findPixelLineCenters(
+  profile: number[],
+  minimumCoverage: number,
+  maximumThickness: number,
+): number[] {
+  const centers: number[] = [];
+  let start = -1;
+  for (let index = 0; index <= profile.length; index += 1) {
+    if (index < profile.length && profile[index] >= minimumCoverage) {
+      if (start < 0) start = index;
+      continue;
+    }
+    if (start >= 0) {
+      const end = index - 1;
+      if (end - start + 1 <= maximumThickness) centers.push(Math.round((start + end) / 2));
+      start = -1;
+    }
+  }
+  return centers;
+}
+
+function detectPixelTableGrid(source: string): Promise<PixelTableGrid | null> {
+  return new Promise((resolve, reject) => {
+    const sourceImage = new Image();
+    sourceImage.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = sourceImage.naturalWidth;
+      canvas.height = sourceImage.naturalHeight;
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      if (!context) {
+        reject(new Error('The image could not be prepared for table-boundary detection.'));
+        return;
+      }
+      context.drawImage(sourceImage, 0, 0);
+      const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+      const verticalCounts = new Uint32Array(canvas.width);
+      const horizontalCounts = new Uint32Array(canvas.height);
+      for (let y = 0; y < canvas.height; y += 1) {
+        for (let x = 0; x < canvas.width; x += 1) {
+          const pixel = (y * canvas.width + x) * 4;
+          if ((data[pixel] + data[pixel + 1] + data[pixel + 2]) / 3 < 180) {
+            verticalCounts[x] += 1;
+            horizontalCounts[y] += 1;
+          }
+        }
+      }
+      const verticalCoverage = Array.from(verticalCounts, (count) => count / canvas.height);
+      const horizontalCoverage = Array.from(horizontalCounts, (count) => count / canvas.width);
+      const maximumThickness = Math.max(4, Math.min(12, Math.round(Math.min(canvas.width, canvas.height) * 0.01)));
+      const xLines = findPixelLineCenters(verticalCoverage, 0.6, maximumThickness);
+      const yLines = findPixelLineCenters(horizontalCoverage, 0.65, maximumThickness);
+      const hasUsableSpacing = (lines: number[], minimumGap: number) =>
+        lines.slice(1).every((line, index) => line - lines[index] >= minimumGap);
+      if (
+        xLines.length < 3 ||
+        xLines.length > 41 ||
+        yLines.length < 3 ||
+        yLines.length > 502 ||
+        xLines[xLines.length - 1] - xLines[0] < canvas.width * 0.3 ||
+        yLines[yLines.length - 1] - yLines[0] < canvas.height * 0.15 ||
+        !hasUsableSpacing(xLines, 4) ||
+        !hasUsableSpacing(yLines, 4)
+      ) {
+        resolve(null);
+        return;
+      }
+      resolve({ xLines, yLines });
+    };
+    sourceImage.onerror = () => reject(new Error('The image could not be prepared for table-boundary detection.'));
+    sourceImage.src = source;
+  });
+}
+
+function createMagnifiedCellImage(source: string): Promise<{ image: string; scale: number }> {
+  return new Promise((resolve, reject) => {
+    const sourceImage = new Image();
+    sourceImage.onload = () => {
+      const maxDimension = Math.max(sourceImage.naturalWidth, sourceImage.naturalHeight);
+      const scale = Math.max(1, Math.min(2, 2800 / maxDimension));
+      if (scale === 1) {
+        resolve({ image: source, scale });
+        return;
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(sourceImage.naturalWidth * scale);
+      canvas.height = Math.round(sourceImage.naturalHeight * scale);
+      const context = canvas.getContext('2d');
+      if (!context) {
+        reject(new Error('The image could not be prepared for text recognition.'));
+        return;
+      }
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = 'high';
+      context.filter = 'grayscale(1) contrast(1.15)';
+      context.drawImage(sourceImage, 0, 0, canvas.width, canvas.height);
+      context.filter = 'none';
+      resolve({ image: canvas.toDataURL('image/png'), scale });
+    };
+    sourceImage.onerror = () => reject(new Error('The image could not be prepared for text recognition.'));
+    sourceImage.src = source;
+  });
+}
 
 export async function extractTableFromPhoto(
   base64: string,
   mimeType: string,
   _uri: string,
-): Promise<Dataset> {
+): Promise<PhotoScanResult> {
   const worker = await createWorker('eng');
   try {
     const image = `data:${mimeType};base64,${base64}`;
+    let magnifiedImagePromise: Promise<{ image: string; scale: number }> | null = null;
+    const getMagnifiedImage = () => {
+      if (!magnifiedImagePromise) magnifiedImagePromise = createMagnifiedCellImage(image);
+      return magnifiedImagePromise;
+    };
     await worker.setParameters({
       tessedit_pageseg_mode: PSM.SPARSE_TEXT,
       preserve_interword_spaces: '1',
@@ -34,6 +150,80 @@ export async function extractTableFromPhoto(
         })),
       ),
     ) ?? result.data.text.split(/\r?\n/).map((text) => ({ text }));
+
+    const detectedRotation = result.data.rotateRadians ?? 0;
+    const pixelGrid = Math.abs(detectedRotation) < 0.01
+      ? await detectPixelTableGrid(image)
+      : null;
+    if (pixelGrid) {
+      const columnCount = pixelGrid.xLines.length - 1;
+      const rowCount = pixelGrid.yLines.length - 1;
+      if (columnCount > 40) throw new Error('The scan can contain no more than 40 columns per photo.');
+      if (rowCount < 2) throw new Error('The detected table needs a header and at least one data row.');
+      if (rowCount > 501) throw new Error('The scan can contain no more than 500 data rows per photo.');
+
+      const magnifiedImage = await getMagnifiedImage();
+      const readCell = async (rowIndex: number, columnIndex: number, numeric: boolean) => {
+        const x0 = pixelGrid.xLines[columnIndex];
+        const x1 = pixelGrid.xLines[columnIndex + 1];
+        const y0 = pixelGrid.yLines[rowIndex];
+        const y1 = pixelGrid.yLines[rowIndex + 1];
+        const horizontalPadding = Math.max(1, Math.min(4, Math.round((x1 - x0) * 0.015)));
+        const verticalPadding = Math.max(1, Math.min(4, Math.round((y1 - y0) * 0.08)));
+        const left = Math.round((x0 + horizontalPadding) * magnifiedImage.scale);
+        const top = Math.round((y0 + verticalPadding) * magnifiedImage.scale);
+        const width = Math.round((x1 - x0 - horizontalPadding * 2) * magnifiedImage.scale);
+        const height = Math.round((y1 - y0 - verticalPadding * 2) * magnifiedImage.scale);
+        if (width <= 0 || height <= 0) return { text: '', confidence: 0 };
+
+        await worker.setParameters({
+          tessedit_pageseg_mode: PSM.SINGLE_LINE,
+          preserve_interword_spaces: '1',
+          tessedit_char_whitelist: numeric ? '0123456789.,/-' : '',
+        });
+        const cellResult = await worker.recognize(
+          magnifiedImage.image,
+          { rectangle: { left, top, width, height }, rotateRadians: 0 },
+          { blocks: true },
+        );
+        const text = cellResult.data.text
+          .replace(/\s+/g, numeric ? '' : ' ')
+          .replace(/\s+([.,-])/g, '$1')
+          .replace(/([.,-])\s+/g, '$1')
+          .replace(/^[^A-Za-z0-9]+/, '')
+          .trim();
+        return { text, confidence: cellResult.data.confidence };
+      };
+
+      const headerReads = [];
+      for (let columnIndex = 0; columnIndex < columnCount; columnIndex += 1) {
+        headerReads.push(await readCell(0, columnIndex, false));
+      }
+      const headers = headerReads.map(({ text }, index) => text || `Column ${index + 1}`);
+      const numericColumns = headers.map((header) =>
+        /(?:\bdate\b|\btime\b|\bno\b|\bid\b|number|qty|quantity|units?|price|cost|amount|sales|total|score|mark)/i.test(header),
+      );
+      const dataRows: Array<Array<string | null>> = [];
+      const warnings: ScanCellWarning[] = [];
+
+      for (let rowIndex = 1; rowIndex < rowCount; rowIndex += 1) {
+        const reads = [];
+        for (let columnIndex = 0; columnIndex < columnCount; columnIndex += 1) {
+          reads.push(await readCell(rowIndex, columnIndex, numericColumns[columnIndex]));
+        }
+        dataRows.push(reads.map(({ text, confidence }, columnIndex) => {
+          const value = numericColumns[columnIndex]
+            ? (/^[0-9][0-9,./-]*$/.test(text) ? text : '')
+            : text;
+          if (value && confidence < 70) {
+            warnings.push({ rowIndex: rowIndex - 1, columnIndex, reason: 'low-confidence' });
+          }
+          return value || null;
+        }));
+      }
+
+      return createPhotoScanResult(makeDataset([headers, ...dataRows]), warnings);
+    }
 
     const alignedTable = findOcrAlignedTable(lines);
     const pipeTable = findOcrPipeTable(lines);
@@ -64,6 +254,7 @@ export async function extractTableFromPhoto(
         : Math.max(0, Math.floor(pipeTable.boundaries[0] - medianHeight * 4));
       const lastColumnRight = Math.ceil(Math.max(...allWords.map((word) => word.bbox.x1)) + medianHeight * 1.5);
       const refinedLines: OcrLine[] = [];
+      const warnings: ScanCellWarning[] = [];
 
       for (let rowIndex = 0; rowIndex < pipeTable.rows.length; rowIndex += 1) {
         const { line, cells } = pipeTable.rows[rowIndex];
@@ -88,6 +279,7 @@ export async function extractTableFromPhoto(
           const sourceConfidence = sourceConfidences.length
             ? Math.min(...sourceConfidences)
             : undefined;
+          let cellConfidence = sourceConfidence;
           const isMultiwordText = originalCell.trim().split(/\s+/).length >= 2 &&
             /[a-z]/i.test(originalCell);
           const isTextHeader = rowIndex === 0 && /[a-z]/i.test(originalCell);
@@ -134,10 +326,14 @@ export async function extractTableFromPhoto(
                       (sourceConfidence < 80 && cellResult.data.confidence > sourceConfidence))))
               ) {
                 cell = candidate;
+                cellConfidence = cellResult.data.confidence;
               }
             }
           }
 
+          if (rowIndex > 0 && cell && cellConfidence !== undefined && cellConfidence < 70) {
+            warnings.push({ rowIndex: rowIndex - 1, columnIndex, reason: 'low-confidence' });
+          }
           refinedCells.push(cell);
         }
 
@@ -166,7 +362,7 @@ export async function extractTableFromPhoto(
         }
       }
 
-      return buildDatasetFromOcrLines(refinedLines);
+      return createPhotoScanResult(buildDatasetFromOcrLines(refinedLines), warnings);
     }
 
     if (alignedTable && alignedTable.rows.length <= 51) {
@@ -284,14 +480,20 @@ export async function extractTableFromPhoto(
           Math.max(...columnWords[columnWords.length - 1].map((word) => word.bbox.x1)) + medianHeight * 1.5,
         );
         const refinedRows: Array<Array<string | null>> = [];
+        const warnings: ScanCellWarning[] = [];
 
-        for (const row of dataRows) {
+        for (let dataRowIndex = 0; dataRowIndex < dataRows.length; dataRowIndex += 1) {
+          const row = dataRows[dataRowIndex];
           const refinedCells: Array<string | null> = [];
           for (let columnIndex = 0; columnIndex < row.cells.length; columnIndex += 1) {
             const originalCell = row.cells[columnIndex] ?? '';
             const isNumericColumn = numericColumns[columnIndex];
             const words = row.wordsByColumn[columnIndex];
             let cell = originalCell;
+            const sourceConfidences = words
+              .map((word) => word.confidence)
+              .filter((confidence): confidence is number => typeof confidence === 'number');
+            let cellConfidence = sourceConfidences.length ? Math.min(...sourceConfidences) : undefined;
             if (words.length) {
               const centerValues = words
                 .map((word) => (word.bbox.y0 + word.bbox.y1) / 2)
@@ -305,6 +507,9 @@ export async function extractTableFromPhoto(
                 ? Math.floor(boundaries[columnIndex] - 2)
                 : lastColumnRight;
               if (right > left) {
+                const cropImage = cellConfidence !== undefined && cellConfidence < 80
+                  ? await getMagnifiedImage()
+                  : { image, scale: 1 };
                 const uppercaseText = /[A-Z]/.test(originalCell) &&
                   originalCell === originalCell.toLocaleUpperCase();
                 await worker.setParameters({
@@ -315,9 +520,14 @@ export async function extractTableFromPhoto(
                     : uppercaseText ? 'ABCDEFGHIJKLMNOPQRSTUVWXYZ ' : '',
                 });
                 const cellResult = await worker.recognize(
-                  image,
+                  cropImage.image,
                   {
-                    rectangle: { left, top, width: right - left, height: cropHeight },
+                    rectangle: {
+                      left: Math.round(left * cropImage.scale),
+                      top: Math.round(top * cropImage.scale),
+                      width: Math.round((right - left) * cropImage.scale),
+                      height: Math.round(cropHeight * cropImage.scale),
+                    },
                     rotateRadians: result.data.rotateRadians ?? 0,
                   },
                   { blocks: true },
@@ -326,30 +536,27 @@ export async function extractTableFromPhoto(
                   .replace(/\s+/g, ' ')
                   .replace(/\s+([.,-])/g, '$1')
                   .replace(/([.,-])\s+/g, '$1')
+                  .replace(/\|/g, '')
                   .replace(/^[^A-Za-z0-9]+/, '')
                   .trim();
                 const isValid = isNumericColumn
                   ? /^[0-9][0-9.,/-]*$/.test(candidate)
                   : /[a-z]{2}/i.test(candidate) &&
                     candidate.split(/\s+/).length >= Math.max(1, originalCell.trim().split(/\s+/).length - 1);
-                const sourceConfidences = words
-                  .map((word) => word.confidence)
-                  .filter((confidence): confidence is number => typeof confidence === 'number');
-                const sourceConfidence = sourceConfidences.length
-                  ? Math.min(...sourceConfidences)
-                  : undefined;
                 if (
                   isValid &&
                   (isNumericColumn ||
                     (cellResult.data.confidence >= 80 &&
-                      (sourceConfidence === undefined ||
-                        (sourceConfidence < 80 && cellResult.data.confidence > sourceConfidence))))
+                      (cellConfidence === undefined ||
+                        (cellConfidence < 80 && cellResult.data.confidence > cellConfidence))))
                 ) {
                   cell = candidate;
+                  cellConfidence = cellResult.data.confidence;
                 }
               }
             }
-            if (!words.length && isNumericColumn) {
+            if (isNumericColumn && !isNumericCell(cell)) {
+              cell = '';
               const left = columnIndex === 0
                 ? firstColumnLeft
                 : Math.floor(boundaries[columnIndex - 1] + 2);
@@ -360,25 +567,47 @@ export async function extractTableFromPhoto(
               let bestConfidence = 0;
               if (right > left) {
                 await worker.setParameters({
-                  tessedit_pageseg_mode: PSM.SINGLE_WORD,
+                  tessedit_pageseg_mode: PSM.SINGLE_LINE,
                   preserve_interword_spaces: '1',
                   tessedit_char_whitelist: '0123456789.,-/',
                 });
                 const cropLeft = columnIndex === row.cells.length - 1
                   ? Math.max(left, right - Math.round(medianHeight * 4))
                   : left;
-                for (const offset of [1, 2, 3]) {
-                  const centerY = row.centerY + medianHeight * offset;
+                const previousCenter = dataRows[dataRowIndex - 1]?.centerY;
+                const nextCenter = dataRows[dataRowIndex + 1]?.centerY;
+                const rowTop = previousCenter === undefined
+                  ? row.centerY - ((nextCenter ?? row.centerY) - row.centerY) / 2
+                  : (previousCenter + row.centerY) / 2;
+                const rowBottom = nextCenter === undefined
+                  ? row.centerY + (row.centerY - (previousCenter ?? row.centerY)) / 2
+                  : (row.centerY + nextCenter) / 2;
+                const scanStart = Math.max(0, rowTop - medianHeight * 0.5);
+                const scanEnd = rowBottom + medianHeight * 0.5;
+                const step = Math.max(2, medianHeight * 0.25);
+                const magnifiedImage = await getMagnifiedImage();
+                for (
+                  let centerY = scanStart + cropHeight / 2;
+                  centerY <= scanEnd;
+                  centerY += step
+                ) {
                   const top = Math.max(0, Math.round(centerY - cropHeight / 2));
                   const cellResult = await worker.recognize(
-                    image,
+                    magnifiedImage.image,
                     {
-                      rectangle: { left: cropLeft, top, width: right - cropLeft, height: cropHeight },
+                      rectangle: {
+                        left: Math.round(cropLeft * magnifiedImage.scale),
+                        top: Math.round(top * magnifiedImage.scale),
+                        width: Math.round((right - cropLeft) * magnifiedImage.scale),
+                        height: Math.round(cropHeight * magnifiedImage.scale),
+                      },
                       rotateRadians: result.data.rotateRadians ?? 0,
                     },
                     { blocks: true },
                   );
-                  const candidate = cellResult.data.text.trim();
+                  const candidate = cellResult.data.text
+                    .replace(/\s+/g, '')
+                    .trim();
                   if (
                     /^[0-9][0-9.,/-]*$/.test(candidate) &&
                     cellResult.data.confidence > bestConfidence
@@ -388,7 +617,13 @@ export async function extractTableFromPhoto(
                   }
                 }
               }
-              if (bestConfidence >= 80) cell = bestCandidate;
+              if (bestConfidence >= 80) {
+                cell = bestCandidate;
+                cellConfidence = bestConfidence;
+              }
+            }
+            if (cell && cellConfidence !== undefined && cellConfidence < 70) {
+              warnings.push({ rowIndex: dataRowIndex, columnIndex, reason: 'low-confidence' });
             }
             refinedCells.push(cell || null);
           }
@@ -404,13 +639,14 @@ export async function extractTableFromPhoto(
                 String(refinedRows[index][0] ?? '').length,
                 '0',
               );
+              warnings.push({ rowIndex: index, columnIndex: 0, reason: 'low-confidence' });
             }
           }
         }
         if (refinedRows.length > 500) {
           throw new Error('The scan can contain no more than 500 data rows per photo.');
         }
-        return makeDataset([headers, ...refinedRows]);
+        return createPhotoScanResult(makeDataset([headers, ...refinedRows]), warnings);
       }
 
       const wordHeights = alignedTable.rows.flatMap(({ line }) =>
@@ -458,16 +694,18 @@ export async function extractTableFromPhoto(
         alignedTable.rows.slice(index, index + 3).length === 3 &&
         alignedTable.rows.slice(index, index + 3).every(({ cells }) => /^\d{4,6}$/.test(cells[0] ?? '')),
       );
-      const dataRows = alignedTable.rows.slice(dataStartIndex >= 0 ? dataStartIndex : 1);
+      const headerRowCount = dataStartIndex >= 0 ? dataStartIndex : 1;
+      const dataRows = alignedTable.rows.slice(headerRowCount);
       const numericColumns = alignedTable.positions.map((_, columnIndex) =>
         dataRows.filter(({ cells }) => /^[0-9][0-9.,\s/-]*$/.test((cells[columnIndex] ?? '').trim())).length >=
         Math.ceil(dataRows.length * 0.7),
       );
       const refinedLines: OcrLine[] = [];
+      const warnings: ScanCellWarning[] = [];
 
       for (let rowIndex = 0; rowIndex < alignedTable.rows.length; rowIndex += 1) {
         const { line, cells } = alignedTable.rows[rowIndex];
-        if (rowIndex < (dataStartIndex >= 0 ? dataStartIndex : 1)) {
+        if (rowIndex < headerRowCount) {
           refinedLines.push(line);
           continue;
         }
@@ -510,6 +748,7 @@ export async function extractTableFromPhoto(
             ? Math.floor(boundaries[columnIndex] - 2)
             : lastColumnRight;
           let cell = originalCell;
+          let cellConfidence = sourceConfidence;
 
           if (right > left) {
             const uppercaseText = /[A-Z]/.test(originalCell) &&
@@ -564,9 +803,17 @@ export async function extractTableFromPhoto(
                   (sourceConfidence < 80 && bestResult.confidence > sourceConfidence))))
             ) {
               cell = bestResult.candidate;
+              cellConfidence = bestResult.confidence;
             }
           }
 
+          if (cell && cellConfidence !== undefined && cellConfidence < 70) {
+            warnings.push({
+              rowIndex: rowIndex - headerRowCount,
+              columnIndex,
+              reason: 'low-confidence',
+            });
+          }
           refinedCells.push(cell);
         }
 
@@ -581,10 +828,10 @@ export async function extractTableFromPhoto(
         refinedLines.push({ text: refinedCells.join(' '), words: wordsForLine });
       }
 
-      return buildDatasetFromOcrLines(refinedLines);
+      return createPhotoScanResult(buildDatasetFromOcrLines(refinedLines), warnings);
     }
 
-    return buildDatasetFromOcrLines(lines);
+    return createPhotoScanResult(buildDatasetFromOcrLines(lines));
   } finally {
     await worker.terminate();
   }
