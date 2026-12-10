@@ -9,6 +9,39 @@ export type PhotoAttachment = {
   rowCount: number;
 };
 
+export type ScanCellWarning = {
+  rowIndex: number;
+  columnIndex: number;
+  reason: 'empty' | 'low-confidence' | 'merged-cell';
+};
+
+export type PhotoScanResult = {
+  dataset: Dataset;
+  warnings: ScanCellWarning[];
+};
+
+export function createPhotoScanResult(
+  dataset: Dataset,
+  warnings: ScanCellWarning[] = [],
+): PhotoScanResult {
+  const warningByCell = new Map<string, ScanCellWarning>();
+  for (const warning of warnings) {
+    warningByCell.set(`${warning.rowIndex}:${warning.columnIndex}:${warning.reason}`, warning);
+  }
+  dataset.rows.forEach((row, rowIndex) => {
+    row.forEach((cell, columnIndex) => {
+      if (cell === null || cell === '') {
+        warningByCell.set(`${rowIndex}:${columnIndex}:empty`, {
+          rowIndex,
+          columnIndex,
+          reason: 'empty',
+        });
+      }
+    });
+  });
+  return { dataset, warnings: [...warningByCell.values()] };
+}
+
 export type OcrWord = {
   text: string;
   bbox: { x0: number; x1: number; y0: number; y1: number };
@@ -73,7 +106,7 @@ function groupPositionedLines(lines: OcrLine[]): OcrLine[] {
 }
 
 function findColumnStarts(lines: OcrLine[]): { positions: number[]; tolerance: number } | null {
-  if (lines.length < 8) return null;
+  if (lines.length < 5) return null;
   const words = lines.flatMap((line) => line.words ?? []);
   if (!words.length) return null;
 
