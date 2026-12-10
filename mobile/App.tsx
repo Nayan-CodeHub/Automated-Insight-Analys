@@ -13,6 +13,7 @@ import {
   Switch,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import type { User } from 'firebase/auth';
@@ -29,8 +30,9 @@ import {
   detectColumnTypes,
 } from './src/analysis';
 import { exportExcelWorkbook, makeDataset, pickDataset, shareCleanedCsv } from './src/files';
-import { type PhotoAttachment } from './src/photoImport';
+import { type PhotoAttachment, type ScanCellWarning } from './src/photoImport';
 import { extractTableFromPhoto } from './src/photoOcr';
+import { extractPhotoTableWithOpenAi } from './src/photoAiExtraction';
 import AuthScreen from './src/AuthScreen';
 import { authSetupError, useGoogleAuth } from './src/auth';
 import { loadSyncedWorkspace, saveUserSettings } from './src/cloudSync';
@@ -170,6 +172,66 @@ function ActionButton({
   );
 }
 
+function PhotoAiFallbackPanel({
+  consent,
+  busy,
+  apiKey,
+  error,
+  onConsentChange,
+  onApiKeyChange,
+  onRetry,
+}: {
+  consent: boolean;
+  busy: boolean;
+  apiKey: string;
+  error: string;
+  onConsentChange: (value: boolean) => void;
+  onApiKeyChange: (value: string) => void;
+  onRetry: () => void;
+}) {
+  const styles = useStyles();
+  const palette = usePalette();
+  return (
+    <View style={styles.cloudScanPanel}>
+      <Text style={styles.cloudScanTitle}>Optional OpenAI fallback</Text>
+      <Text style={styles.cardDescription}>
+        If the local scan fails or looks wrong, you can retry with image AI for tables or invoices. The photo is sent directly to OpenAI with your API key only after you consent and press the button. OpenAI may charge your account.
+      </Text>
+      <View style={styles.scanConsentRow}>
+        <Switch
+          value={consent}
+          onValueChange={onConsentChange}
+          trackColor={{ false: palette.border, true: palette.accent }}
+          thumbColor={palette.surface}
+          accessibilityLabel="Allow this photo to be sent to OpenAI for extraction"
+        />
+        <Text style={styles.scanConsentText}>
+          I agree to send this photo to OpenAI for extraction.
+        </Text>
+      </View>
+      <Text style={styles.scanReviewNote}>
+        Your key stays in this app session and is not synced to Firebase.
+      </Text>
+      <TextInput
+        value={apiKey}
+        onChangeText={onApiKeyChange}
+        placeholder="OpenAI API key"
+        placeholderTextColor={palette.muted}
+        secureTextEntry
+        autoCapitalize="none"
+        autoCorrect={false}
+        style={styles.input}
+      />
+      <ActionButton
+        label={busy ? 'Extracting with OpenAI…' : 'Retry with OpenAI (sends photo)'}
+        onPress={onRetry}
+        disabled={busy || !consent || !apiKey.trim()}
+      />
+      {error ? <Text style={styles.errorText}>{error}</Text> : null}
+    </View>
+  );
+}
+
 function SectionTitle({ eyebrow, title }: { eyebrow: string; title: string }) {
   const styles = useStyles();
   return (
@@ -211,19 +273,33 @@ function AppLogo({ size = 44 }: { size?: number }) {
 function SourceDataEditor({
   dataset,
   onCellChange,
+  onColumnChange,
   rowLimit,
+  warnings = [],
 }: {
   dataset: Dataset;
   onCellChange: (rowIndex: number, columnIndex: number, value: string) => void;
+  onColumnChange?: (columnIndex: number, value: string) => void;
   rowLimit: number;
+  warnings?: ScanCellWarning[];
 }) {
   const styles = useStyles();
   return (
     <ScrollView horizontal showsHorizontalScrollIndicator>
       <View>
         <View style={[styles.tableRow, styles.tableHeader]}>
-          {dataset.columns.map((column) => (
-            <Text key={column} style={[styles.tableCell, styles.tableHeaderText]} numberOfLines={1}>{column}</Text>
+          {dataset.columns.map((column, columnIndex) => (
+            onColumnChange ? (
+              <TextInput
+                key={`source-column-${columnIndex}`}
+                accessibilityLabel={`Edit column ${columnIndex + 1} name`}
+                value={column}
+                onChangeText={(value) => onColumnChange(columnIndex, value)}
+                style={[styles.tableEditCell, styles.tableHeaderText]}
+              />
+            ) : (
+              <Text key={column} style={[styles.tableCell, styles.tableHeaderText]} numberOfLines={1}>{column}</Text>
+            )
           ))}
         </View>
         {dataset.rows.slice(0, rowLimit).map((row, rowIndex) => (
@@ -232,9 +308,29 @@ function SourceDataEditor({
               <TextInput
                 key={`${rowIndex}-${columnIndex}`}
                 accessibilityLabel={`Edit row ${rowIndex + 1}, column ${columnIndex + 1}`}
+                accessibilityHint={warnings
+                  .filter((warning) => warning.rowIndex === rowIndex && warning.columnIndex === columnIndex)
+                  .map((warning) => warning.reason === 'empty'
+                    ? 'This cell was not recognized.'
+                    : warning.reason === 'merged-cell'
+                      ? 'This cell is part of a detected merged-cell span. Verify it against the source image.'
+                      : 'OCR confidence is low. Verify this value against the source image.')
+                  .join(' ')}
                 value={cell === null ? '' : String(cell)}
                 onChangeText={(value) => onCellChange(rowIndex, columnIndex, value)}
-                style={styles.tableEditCell}
+                style={[
+                  styles.tableEditCell,
+                  warnings.some((warning) =>
+                    warning.rowIndex === rowIndex &&
+                    warning.columnIndex === columnIndex &&
+                    warning.reason !== 'merged-cell',
+                  ) && styles.scanUncertainCell,
+                  warnings.some((warning) =>
+                    warning.rowIndex === rowIndex &&
+                    warning.columnIndex === columnIndex &&
+                    warning.reason === 'merged-cell',
+                  ) && styles.scanMergedCell,
+                ]}
               />
             ))}
           </View>
@@ -583,10 +679,13 @@ function App() {
 }
 
 function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<void> }) {
+  const { width: windowWidth } = useWindowDimensions();
+  const wideScanReview = windowWidth >= 900;
   const [isDarkMode, setIsDarkMode] = useState(false);
   const palette = isDarkMode ? DARK_COLORS : LIGHT_COLORS;
   const styles = useMemo(() => createStyles(palette), [palette]);
   const [rawDataset, setRawDataset] = useState<Dataset>(SAMPLE_DATA);
+  const [originalDataset, setOriginalDataset] = useState<Dataset>(SAMPLE_DATA);
   const [sourceName, setSourceName] = useState('sales_demo.csv');
   const [activeTab, setActiveTab] = useState<Tab>('overview');
   const [cleaningOptions, setCleaningOptions] = useState<CleaningOptions>(DEFAULT_CLEANING_OPTIONS);
@@ -610,8 +709,11 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
   const [scanModalVisible, setScanModalVisible] = useState(false);
   const [scanPhoto, setScanPhoto] = useState<PhotoScan | null>(null);
   const [scanReviewDataset, setScanReviewDataset] = useState<Dataset | null>(null);
+  const [scanCellWarnings, setScanCellWarnings] = useState<ScanCellWarning[]>([]);
   const [scanConsent, setScanConsent] = useState(false);
   const [scanError, setScanError] = useState('');
+  const [scanAiConsent, setScanAiConsent] = useState(false);
+  const [scanAiError, setScanAiError] = useState('');
   const [isSourceDataEditing, setIsSourceDataEditing] = useState(false);
   const [sourceEditRowLimit, setSourceEditRowLimit] = useState(100);
   const [sourcePhotos, setSourcePhotos] = useState<PhotoAttachment[]>([]);
@@ -687,6 +789,25 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
     });
     return { columns: rawDataset.columns, rows };
   }, [rawDataset, dateIndex, filterStart, filterEnd, filterError, categoryColumns, categoryFilters]);
+  const originalFilteredDataset = useMemo(() => {
+    if (filterError) return originalDataset;
+    const rows = originalDataset.rows.filter((row) => {
+      if (dateIndex >= 0 && (filterStart || filterEnd)) {
+        const value = row[dateIndex];
+        const timestamp = value === null ? Number.NaN : Date.parse(String(value));
+        if (!Number.isFinite(timestamp)) return false;
+        if (filterStart && timestamp < Date.parse(`${filterStart}T00:00:00Z`)) return false;
+        if (filterEnd && timestamp >= Date.parse(`${filterEnd}T00:00:00Z`) + 24 * 60 * 60 * 1000) return false;
+      }
+      return categoryColumns.every((column) => {
+        const selected = categoryFilters[column];
+        if (!selected) return true;
+        const index = originalDataset.columns.indexOf(column);
+        return selected.includes(String(row[index] ?? ''));
+      });
+    });
+    return { columns: originalDataset.columns, rows };
+  }, [originalDataset, dateIndex, filterStart, filterEnd, filterError, categoryColumns, categoryFilters]);
   const analysis = useMemo(
     () => analyzeDataset(filteredDataset, cleaningOptions, rawTypes),
     [filteredDataset, cleaningOptions, rawTypes],
@@ -704,8 +825,12 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
 
   const openPhotoScan = () => {
     setScanError('');
+    setScanAiError('');
     setScanPhoto(null);
+    setScanReviewDataset(null);
+    setScanCellWarnings([]);
     setScanConsent(false);
+    setScanAiConsent(false);
     setScanModalVisible(true);
   };
 
@@ -713,8 +838,11 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
     setScanModalVisible(false);
     setScanPhoto(null);
     setScanReviewDataset(null);
+    setScanCellWarnings([]);
     setScanConsent(false);
+    setScanAiConsent(false);
     setScanError('');
+    setScanAiError('');
   };
 
   const chooseScanPhoto = async (source: 'camera' | 'library') => {
@@ -763,9 +891,13 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
       };
       setScanPhoto(photo);
       setScanReviewDataset(null);
+      setScanCellWarnings([]);
       setScanError('');
-      const dataset = await extractTableFromPhoto(photo.base64, photo.mimeType, asset.uri);
-      setScanReviewDataset(dataset);
+      setScanAiError('');
+      setScanAiConsent(false);
+      const scanResult = await extractTableFromPhoto(photo.base64, photo.mimeType, asset.uri);
+      setScanReviewDataset(scanResult.dataset);
+      setScanCellWarnings(scanResult.warnings);
       setSourceEditRowLimit(100);
     } catch (error) {
       setScanError(error instanceof Error ? error.message : 'The selected photo could not be opened.');
@@ -781,11 +913,56 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
         ? row.map((cell, cellIndex) => cellIndex === columnIndex ? value || null : cell)
         : row),
     }) : current);
+    setScanCellWarnings((current) => [
+      ...current.filter((warning) =>
+        warning.rowIndex !== rowIndex ||
+        warning.columnIndex !== columnIndex ||
+        warning.reason === 'merged-cell',
+      ),
+      ...(value.trim() ? [] : [{ rowIndex, columnIndex, reason: 'empty' as const }]),
+    ]);
+  };
+
+  const updateScanReviewColumn = (columnIndex: number, value: string) => {
+    setScanReviewDataset((current) => current ? ({
+      ...current,
+      columns: current.columns.map((column, index) => index === columnIndex ? value : column),
+    }) : current);
+  };
+
+  const retryPhotoScanWithAi = async () => {
+    if (!scanPhoto) return;
+    if (!scanAiConsent) {
+      setScanAiError('Confirm that you want to send this photo to OpenAI before continuing.');
+      return;
+    }
+    if (!apiKey.trim()) {
+      setScanAiError('Enter your OpenAI API key in ML Insights before using cloud extraction.');
+      return;
+    }
+
+    setBusy(true);
+    setScanAiError('');
+    try {
+      const scanResult = await extractPhotoTableWithOpenAi(
+        scanPhoto.base64,
+        scanPhoto.mimeType,
+        apiKey,
+        aiModel,
+      );
+      setScanReviewDataset(scanResult.dataset);
+      setScanCellWarnings(scanResult.warnings);
+    } catch (error) {
+      setScanAiError(error instanceof Error ? error.message : 'OpenAI could not extract this image.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const confirmPhotoScan = () => {
     if (!scanPhoto || !scanReviewDataset) return;
     setRawDataset(scanReviewDataset);
+    setOriginalDataset(scanReviewDataset);
     setSourceName(`scanned_${scanPhoto.fileName.replace(/\.[^.]+$/, '')}.xlsx`);
     setSourcePhotos([{ ...scanPhoto, firstDataRow: 2, rowCount: scanReviewDataset.rows.length }]);
     setFilterStart('');
@@ -806,6 +983,7 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
       const selected = await pickDataset();
       if (selected) {
         setRawDataset(selected.dataset);
+        setOriginalDataset(selected.dataset);
         setSourceName(selected.name);
         setSourcePhotos([]);
         setIsSourceDataEditing(false);
@@ -1299,11 +1477,11 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
                 ]}
                 onChange={setAiModel}
               />
-              <Text style={styles.filterLabel}>OpenAI API key (optional; summaries only)</Text>
+              <Text style={styles.filterLabel}>OpenAI API key (optional; summaries and photo extraction)</Text>
               <TextInput
                 value={apiKey}
                 onChangeText={setApiKey}
-                placeholder="OpenAI API key for summaries"
+                placeholder="OpenAI API key"
                 placeholderTextColor={palette.muted}
                 secureTextEntry
                 autoCapitalize="none"
@@ -1508,8 +1686,8 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
 
             <View style={styles.card}>
               <SectionTitle eyebrow="BEFORE / AFTER" title="Cleaning comparison" />
-              <Text style={styles.cardDescription}>First 20 rows of filtered source and cleaned data.</Text>
-              {[{ label: 'Before cleaning', dataset: filteredDataset }, { label: 'After cleaning', dataset: analysis.cleaned }].map((section) => (
+              <Text style={styles.cardDescription}>The original source stays unchanged; edits appear in the cleaned result. Showing the first 20 filtered rows.</Text>
+              {[{ label: 'Before cleaning', dataset: originalFilteredDataset }, { label: 'After cleaning', dataset: analysis.cleaned }].map((section) => (
                 <View key={section.label} style={styles.comparisonSection}>
                   <Text style={styles.filterLabel}>{section.label}</Text>
                   <ScrollView horizontal showsHorizontalScrollIndicator>
@@ -1638,8 +1816,12 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
           animationType="slide"
           onRequestClose={closePhotoScan}
         >
-          <View style={styles.modalBackdrop}>
-            <View style={[styles.modalCard, styles.scanModalCard]}>
+          <View style={[styles.modalBackdrop, wideScanReview && styles.modalBackdropWide]}>
+            <View style={[
+              styles.modalCard,
+              styles.scanModalCard,
+              wideScanReview && styles.scanModalCardWide,
+            ]}>
               <ScrollView keyboardShouldPersistTaps="handled">
                 {scanReviewDataset && scanPhoto ? (
                   <>
@@ -1648,38 +1830,71 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
                     <Text style={styles.cardDescription}>
                       Compare the cells with the photo and tap any value to correct it. Your current dataset will not change until you import this table.
                     </Text>
-                    <Image
-                      source={{ uri: `data:${scanPhoto.mimeType};base64,${scanPhoto.base64}` }}
-                      resizeMode="contain"
-                      style={styles.scanPreview}
-                      accessibilityLabel={`Source image to compare with extracted table: ${scanPhoto.fileName}`}
+                    <View style={[styles.scanReviewLayout, wideScanReview && styles.scanReviewLayoutWide]}>
+                      <View style={[styles.scanReviewPane, wideScanReview && styles.scanReviewImagePaneWide]}>
+                        <Text style={styles.scanReviewPaneTitle}>Original image</Text>
+                        <Image
+                          source={{ uri: `data:${scanPhoto.mimeType};base64,${scanPhoto.base64}` }}
+                          resizeMode="contain"
+                          style={[styles.scanPreview, wideScanReview && styles.scanPreviewWide]}
+                          accessibilityLabel={`Source image to compare with extracted table: ${scanPhoto.fileName}`}
+                        />
+                        <Text style={styles.scanReviewNote}>{scanPhoto.fileName}</Text>
+                      </View>
+                      <View style={[styles.scanReviewPane, wideScanReview && styles.scanReviewTablePaneWide]}>
+                        <Text style={styles.scanReviewPaneTitle}>Editable extraction</Text>
+                        <Text style={styles.scanReviewNote}>
+                          {scanReviewDataset.rows.length} rows · {scanReviewDataset.columns.length} columns · {
+                            scanReviewDataset.rows.reduce(
+                              (count, row) => count + row.filter((cell) => cell === null || cell === '').length,
+                              0,
+                            )
+                          } blank cells · {
+                            scanCellWarnings.filter((warning) => warning.reason === 'low-confidence').length
+                          } low-confidence cells · {
+                            scanCellWarnings.filter((warning) => warning.reason === 'merged-cell').length
+                          } cells in detected merged spans.
+                        </Text>
+                        <Text style={styles.scanReviewLegend}>
+                          Amber marks blank or low-confidence cells; blue marks detected merged cells. Not every OCR path provides confidence, so unmarked values still need review.
+                        </Text>
+                        <SourceDataEditor
+                          dataset={scanReviewDataset}
+                          onCellChange={updateScanReviewCell}
+                          onColumnChange={updateScanReviewColumn}
+                          rowLimit={sourceEditRowLimit}
+                          warnings={scanCellWarnings}
+                        />
+                        {scanReviewDataset.rows.length > sourceEditRowLimit ? (
+                          <ActionButton
+                            label={`Show next ${Math.min(100, scanReviewDataset.rows.length - sourceEditRowLimit)} rows`}
+                            onPress={() => setSourceEditRowLimit((limit) => Math.min(limit + 100, scanReviewDataset.rows.length))}
+                            secondary
+                          />
+                        ) : null}
+                      </View>
+                    </View>
+                    <PhotoAiFallbackPanel
+                      consent={scanAiConsent}
+                      busy={busy}
+                      apiKey={apiKey}
+                      error={scanAiError}
+                      onConsentChange={(value) => {
+                        setScanAiConsent(value);
+                        setScanAiError('');
+                      }}
+                      onApiKeyChange={setApiKey}
+                      onRetry={() => { void retryPhotoScanWithAi(); }}
                     />
-                    <Text style={styles.scanReviewNote}>
-                      {scanReviewDataset.rows.length} rows · {scanReviewDataset.columns.length} columns · {
-                        scanReviewDataset.rows.reduce(
-                          (count, row) => count + row.filter((cell) => cell === null || cell === '').length,
-                          0,
-                        )
-                      } blank cells. Check names, numbers, and dates against the image.
-                    </Text>
-                    <SourceDataEditor
-                      dataset={scanReviewDataset}
-                      onCellChange={updateScanReviewCell}
-                      rowLimit={sourceEditRowLimit}
-                    />
-                    {scanReviewDataset.rows.length > sourceEditRowLimit ? (
-                      <ActionButton
-                        label={`Show next ${Math.min(100, scanReviewDataset.rows.length - sourceEditRowLimit)} rows`}
-                        onPress={() => setSourceEditRowLimit((limit) => Math.min(limit + 100, scanReviewDataset.rows.length))}
-                        secondary
-                      />
-                    ) : null}
                     <ActionButton label="Import table into dashboard" onPress={confirmPhotoScan} disabled={busy} />
                     <ActionButton
                       label="Scan a different photo"
                       onPress={() => {
                         setScanReviewDataset(null);
+                        setScanCellWarnings([]);
                         setScanPhoto(null);
+                        setScanAiConsent(false);
+                        setScanAiError('');
                         setScanError('');
                       }}
                       secondary
@@ -1707,7 +1922,7 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
                       </Text>
                     </View>
                     <Text style={styles.scanPrivacyNote}>
-                      The photo is read on this device and is not sent to Insight Analyst, Firebase, or OpenAI. On web, OCR software and English language data may be downloaded. Keep the image clear, straight, and well lit for better results.
+                      Local OCR runs on this device. The optional OpenAI fallback on the review screen sends the photo directly to OpenAI only after separate consent and may incur API charges. Keep the image clear, straight, and well lit for better results.
                     </Text>
                     <View style={styles.scanSourceActions}>
                       <ActionButton
@@ -1738,6 +1953,18 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
                           accessibilityLabel={`Selected source image: ${scanPhoto.fileName}`}
                         />
                         <Text style={styles.scanFileName}>{scanPhoto.fileName}</Text>
+                        <PhotoAiFallbackPanel
+                          consent={scanAiConsent}
+                          busy={busy}
+                          apiKey={apiKey}
+                          error={scanAiError}
+                          onConsentChange={(value) => {
+                            setScanAiConsent(value);
+                            setScanAiError('');
+                          }}
+                          onApiKeyChange={setApiKey}
+                          onRetry={() => { void retryPhotoScanWithAi(); }}
+                        />
                       </>
                     ) : null}
                     {scanError ? <Text style={styles.errorText}>{scanError}</Text> : null}
@@ -1780,7 +2007,7 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
                 ))}
               </View>
               <Text style={styles.aboutPrivacyNote}>
-                Datasets and photo transcription stay on your device; preferences sync to Firebase. The web OCR engine may download language data, but the selected image is not sent to an OCR service. Source photos stay in the current session and can be exported with the workbook. AI summaries send calculated statistics and findings, not original dataset rows.
+                Datasets and local photo transcription stay on your device; preferences sync to Firebase. The optional OpenAI photo retry sends an image only after per-scan consent and may incur API charges. AI summaries send calculated statistics and findings, not original dataset rows. Source photos stay in the current session and can be exported with the workbook.
               </Text>
               <Text style={styles.aboutCredit}>Built by Nayan Gharat</Text>
               <ActionButton label="Close" onPress={() => setAboutVisible(false)} secondary />
@@ -1839,14 +2066,26 @@ function createStyles(palette: Palette) {
     aboutPrivacyNote: { color: palette.muted, backgroundColor: palette.accentSoft, borderRadius: 12, padding: 12, fontSize: 11, lineHeight: 17, marginBottom: 12 },
     aboutCredit: { color: palette.muted, fontSize: 11, fontWeight: '700', marginBottom: 14 },
     scanModalCard: { maxHeight: '92%' },
+    scanModalCardWide: { width: '96%', maxWidth: 1500, alignSelf: 'center', borderRadius: 20 },
+    modalBackdropWide: { justifyContent: 'center', paddingHorizontal: 12 },
+    scanReviewLayout: { gap: 12, marginBottom: 14 },
+    scanReviewLayoutWide: { flexDirection: 'row', alignItems: 'flex-start' },
+    scanReviewPane: { gap: 6 },
+    scanReviewImagePaneWide: { flex: 1, minWidth: 0 },
+    scanReviewTablePaneWide: { flex: 1.5, minWidth: 0 },
+    scanReviewPaneTitle: { color: palette.text, fontSize: 12, fontWeight: '800' },
     scanSourceActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 9, marginBottom: 12 },
     scanProgress: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingVertical: 12 },
     scanPreview: { width: '100%', height: 190, backgroundColor: palette.surfaceRaised, borderRadius: 12, marginBottom: 8 },
+    scanPreviewWide: { height: 460 },
     scanFileName: { color: palette.muted, fontSize: 11, marginBottom: 12 },
     scanConsentRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginVertical: 8 },
     scanConsentText: { flex: 1, color: palette.text, fontSize: 11, lineHeight: 16 },
     scanPrivacyNote: { color: palette.orange, fontSize: 11, lineHeight: 16, marginBottom: 12 },
     scanReviewNote: { color: palette.muted, fontSize: 11, lineHeight: 16 },
+    scanReviewLegend: { color: palette.muted, fontSize: 10, lineHeight: 15, marginBottom: 4 },
+    cloudScanPanel: { backgroundColor: palette.surfaceRaised, borderWidth: 1, borderColor: palette.border, borderRadius: 14, padding: 14, marginBottom: 14 },
+    cloudScanTitle: { color: palette.text, fontSize: 14, fontWeight: '800', marginBottom: 5 },
     scanSourceNote: { color: palette.muted, fontSize: 10, lineHeight: 15, marginTop: 9 },
     topBar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: palette.border, backgroundColor: palette.surface },
     brandMark: { width: 44, height: 44 },
@@ -1924,6 +2163,8 @@ function createStyles(palette: Palette) {
     tableRowAlternate: { backgroundColor: palette.surfaceRaised },
     tableCell: { color: palette.text, width: 112, paddingHorizontal: 9, fontSize: 11 },
     tableEditCell: { color: palette.text, width: 112, minHeight: 38, borderWidth: 1, borderColor: palette.border, borderRadius: 6, backgroundColor: palette.surface, paddingHorizontal: 8, paddingVertical: 6, fontSize: 11 },
+    scanUncertainCell: { borderColor: palette.orange, borderWidth: 2, backgroundColor: palette.orange + '18' },
+    scanMergedCell: { borderColor: palette.blue, borderWidth: 2 },
     tableHeaderText: { color: palette.accent, fontWeight: '800' },
     switchRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderTopColor: palette.border, paddingVertical: 13 },
     switchCopy: { flex: 1, paddingRight: 10 },
