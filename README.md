@@ -1,6 +1,6 @@
 # Insight Analyst
 
-Insight Analyst is an Expo web and mobile app for importing, cleaning, analyzing, and exporting datasets. It can also turn a photo of a table into editable data. Analysis and photo OCR run on the device; dataset rows and scanned images are not uploaded to Firebase.
+Insight Analyst is an Expo web and mobile app for importing, cleaning, analyzing, and exporting datasets. It can also turn a photo of a table into editable data. Local analysis and photo OCR run on the device; datasets and photos are not uploaded to Firebase. An optional OpenAI image-extraction retry sends the photo directly to OpenAI only after separate consent.
 
 ## Run the web app
 
@@ -47,13 +47,14 @@ Google sign-in is required. Only workspace preferences sync to the signed-in use
 
 ## Photo scanning
 
-Photo scanning does not need an OpenAI API key, Firebase Functions, or a billing-plan upgrade.
+Local photo scanning does not need an OpenAI API key, Firebase Functions, or a billing-plan upgrade.
 
 1. Choose **Scan handwritten data**, confirm the review notice, and capture or upload one page.
 2. OCR runs locally. In the web app, Tesseract.js may download its worker and English language data from a CDN on the first scan; the selected image itself stays in the browser. Native development builds use ML Kit on Android and Apple Vision on iOS.
-3. The extracted table replaces the active dataset and opens in the dashboard editor. Review and correct the rows, then clean the data and export an Excel workbook. The optional ZIP export includes the original scan photo.
+3. If the local result needs improvement, you can separately consent to send the photo directly to OpenAI using your own API key. The AI fallback supports general tables and invoice fields/line items, and may incur OpenAI API charges. The image is not sent until you enable consent and press the retry button.
+4. Review the extracted table before importing. On wide screens, the source photo and editable table appear side by side; blank cells and available low-confidence or merged-span markers are highlighted. Correct the rows before importing them into the dashboard. The optional ZIP export includes the original scan photo.
 
-Handwriting recognition and automatic column reconstruction can be inaccurate. Always check the extracted values against the source photo before relying on or sharing the export.
+Handwriting recognition and automatic column reconstruction can be inaccurate. The native OCR wrapper does not expose per-cell confidence, so native scans can flag blank cells but cannot mark uncertain nonblank values by score. Merged spans reported by the optional AI retry are highlighted for review; the dashboard dataset does not preserve span geometry. Always check every extracted value against the source photo before relying on or sharing the export.
 
 ## Deploy the web app
 
@@ -73,7 +74,7 @@ The production site uses Firebase Hosting. Web sign-in uses Firebase Authenticat
    npx firebase-tools deploy --only hosting --project auto-insight-analys
    ```
 
-   This command does not deploy Firestore rules or Cloud Functions. Photo OCR does not require billing. If Firebase asks to upgrade the plan, stop and review the prompt rather than enabling billing automatically.
+   This command does not deploy Firestore rules or Cloud Functions. Local photo OCR does not require Firebase billing; the optional OpenAI photo retry may incur OpenAI API charges. If Firebase asks to upgrade the plan, stop and review the prompt rather than enabling billing automatically.
 
 The primary production URL is [https://auto-insight-analys.web.app](https://auto-insight-analys.web.app). The Firebase Hosting alias is [https://auto-insight-analys.firebaseapp.com](https://auto-insight-analys.firebaseapp.com).
 
@@ -94,7 +95,7 @@ For Google Auth Platform branding, use the production home page and the policy p
 - Explore correlations, IQR outliers, K-means group summaries, generated findings, and the student-attendance watchlist when matching columns are present.
 - Ask preset questions about the cleaned dataset.
 - Share the cleaned data as a CSV.
-- Optionally request an OpenAI summary with your own API key. The key is not synced to Firebase; derived statistics, column names and types, findings, and cleaning actions are sent, not original dataset rows.
+- Optionally request an OpenAI summary or explicitly retry photo extraction with your own API key. The key is not synced to Firebase. Summaries send derived statistics, not original dataset rows; the photo retry sends the selected image directly to OpenAI after consent.
 - View the app logo, creator credit, and app details from the footer on each screen.
 
 ## Project layout
