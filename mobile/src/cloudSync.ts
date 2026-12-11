@@ -5,7 +5,6 @@ import { firebaseDb } from './firebase';
 export type SyncedSettings = {
   isDarkMode: boolean;
   cleaningOptions: CleaningOptions;
-  aiModel: string;
   attendanceThreshold: number;
 };
 
@@ -26,7 +25,6 @@ function readSettings(value: unknown): Partial<SyncedSettings> | null {
   const settings: Partial<SyncedSettings> = {};
 
   if (typeof candidate.isDarkMode === 'boolean') settings.isDarkMode = candidate.isDarkMode;
-  if (typeof candidate.aiModel === 'string') settings.aiModel = candidate.aiModel;
   if (typeof candidate.attendanceThreshold === 'number' && Number.isFinite(candidate.attendanceThreshold)) {
     settings.attendanceThreshold = Math.max(0, Math.min(100, candidate.attendanceThreshold));
   }
