@@ -23,24 +23,20 @@
       <p>When you sign in with Google, Google and Firebase Authentication process your sign-in. Insight Analyst uses your Firebase account identifier and the email address returned by Google to identify your account and display it in the app. The app does not receive or store your Google password.</p>
 
       <h2>Information saved to Firebase</h2>
-      <p>With your signed-in account, the app syncs your appearance and workspace preferences: theme, data-cleaning options, selected AI model, and attendance threshold. These settings are stored in a Firebase Firestore workspace associated with your account. Signing out does not delete them.</p>
+      <p>With your signed-in account, the app syncs your appearance and workspace preferences: theme, data-cleaning options, and attendance threshold. These settings are stored in a Firebase Firestore workspace associated with your account. Signing out does not delete them.</p>
 
       <h2>Your datasets</h2>
       <p>Imported datasets are processed and kept on your device. Insight Analyst does not upload dataset files or their rows to Firebase. Exported cleaned files are also created on your device.</p>
 
       <h2>Handwritten photo scanning</h2>
       <p>After you agree to the notice and choose or capture a photo, OCR runs on your device. The native app uses the device's ML Kit or Apple Vision OCR module. The web app uses Tesseract.js; its worker and English language data may be downloaded from a CDN, but the selected image is not uploaded during local OCR. You can review and correct the extracted table before importing it.</p>
-      <p>Optional cloud photo extraction: on the review screen, you may enable a separate consent switch and press the OpenAI retry button. Only then is the selected image sent directly from your device to OpenAI using the API key you entered. The image is not sent to Insight Analyst or Firebase by this feature. OpenAI may charge API usage and processes the image under its own terms and privacy policy. Do not use this option for sensitive images unless you accept those terms. The fallback can extract general tables and invoice fields/line items, but its results still require review. Photos kept in the current app session are cleared when you close or reload the app; export the ZIP to keep them.</p>
-
-      <h2>Optional AI summaries</h2>
-      <p>If you choose to request an AI summary and provide your own OpenAI API key, the app sends derived information such as row counts, column names and types, calculated insights, and cleaning actions; it does not include the dataset's original rows. If you choose the separate photo-extraction retry, the image itself is sent to OpenAI as described above. Your API key is used for these requests and is not synced to Firebase.</p>
-      <p>OpenAI processes information sent to its service under its own terms and privacy policy. Both AI features are optional and require your own OpenAI API key; photo extraction also requires a separate consent action for each scan.</p>
+      <p>Photos kept in the current app session are cleared when you close or reload the app; export the ZIP to keep them.</p>
 
       <h2>Security and retention</h2>
       <p>Firebase access rules restrict each workspace to its signed-in account. No online service can guarantee absolute security. Your saved preferences remain in Firebase until deleted. To request deletion of your saved workspace or account data, use the support email shown on the Google sign-in consent screen.</p>
 
       <h2>Third-party services</h2>
-      <p>Google and Firebase provide sign-in and cloud preference sync. OpenAI receives derived summary information only when you request a summary, or a scan image only when you explicitly consent and request cloud photo extraction. Each provider handles information under its own privacy terms.</p>
+      <p>Google and Firebase provide sign-in and cloud preference sync. The web app may download Tesseract.js OCR files from a CDN; your selected photo is not uploaded for OCR.</p>
 
       <h2>Changes and contact</h2>
       <p>This policy may be updated as the app changes. For privacy questions or deletion requests, contact the support email shown on the Google sign-in consent screen.</p>
