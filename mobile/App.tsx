@@ -32,7 +32,6 @@ import {
 import { exportExcelWorkbook, makeDataset, pickDataset, shareCleanedCsv } from './src/files';
 import { type PhotoAttachment, type ScanCellWarning } from './src/photoImport';
 import { extractTableFromPhoto } from './src/photoOcr';
-import { extractPhotoTableWithOpenAi } from './src/photoAiExtraction';
 import AuthScreen from './src/AuthScreen';
 import { authSetupError, useGoogleAuth } from './src/auth';
 import { loadSyncedWorkspace, saveUserSettings } from './src/cloudSync';
@@ -169,66 +168,6 @@ function ActionButton({
     >
       <Text style={[styles.buttonText, secondary && styles.buttonTextSecondary]}>{label}</Text>
     </Pressable>
-  );
-}
-
-function PhotoAiFallbackPanel({
-  consent,
-  busy,
-  apiKey,
-  error,
-  onConsentChange,
-  onApiKeyChange,
-  onRetry,
-}: {
-  consent: boolean;
-  busy: boolean;
-  apiKey: string;
-  error: string;
-  onConsentChange: (value: boolean) => void;
-  onApiKeyChange: (value: string) => void;
-  onRetry: () => void;
-}) {
-  const styles = useStyles();
-  const palette = usePalette();
-  return (
-    <View style={styles.cloudScanPanel}>
-      <Text style={styles.cloudScanTitle}>Optional OpenAI fallback</Text>
-      <Text style={styles.cardDescription}>
-        If the local scan fails or looks wrong, you can retry with image AI for tables or invoices. The photo is sent directly to OpenAI with your API key only after you consent and press the button. OpenAI may charge your account.
-      </Text>
-      <View style={styles.scanConsentRow}>
-        <Switch
-          value={consent}
-          onValueChange={onConsentChange}
-          trackColor={{ false: palette.border, true: palette.accent }}
-          thumbColor={palette.surface}
-          accessibilityLabel="Allow this photo to be sent to OpenAI for extraction"
-        />
-        <Text style={styles.scanConsentText}>
-          I agree to send this photo to OpenAI for extraction.
-        </Text>
-      </View>
-      <Text style={styles.scanReviewNote}>
-        Your key stays in this app session and is not synced to Firebase.
-      </Text>
-      <TextInput
-        value={apiKey}
-        onChangeText={onApiKeyChange}
-        placeholder="OpenAI API key"
-        placeholderTextColor={palette.muted}
-        secureTextEntry
-        autoCapitalize="none"
-        autoCorrect={false}
-        style={styles.input}
-      />
-      <ActionButton
-        label={busy ? 'Extracting with OpenAI…' : 'Retry with OpenAI (sends photo)'}
-        onPress={onRetry}
-        disabled={busy || !consent || !apiKey.trim()}
-      />
-      {error ? <Text style={styles.errorText}>{error}</Text> : null}
-    </View>
   );
 }
 
@@ -694,11 +633,7 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
   const [syncError, setSyncError] = useState('');
   const [settingsSyncError, setSettingsSyncError] = useState('');
   const [workspaceReady, setWorkspaceReady] = useState(false);
-  const [apiKey, setApiKey] = useState('');
-  const [aiModel, setAiModel] = useState('gpt-4o-mini');
   const [questionIndex, setQuestionIndex] = useState(0);
-  const [aiSummary, setAiSummary] = useState('');
-  const [aiError, setAiError] = useState('');
   const [filtersExpanded, setFiltersExpanded] = useState(true);
   const [filterStart, setFilterStart] = useState('');
   const [filterEnd, setFilterEnd] = useState('');
@@ -712,8 +647,6 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
   const [scanCellWarnings, setScanCellWarnings] = useState<ScanCellWarning[]>([]);
   const [scanConsent, setScanConsent] = useState(false);
   const [scanError, setScanError] = useState('');
-  const [scanAiConsent, setScanAiConsent] = useState(false);
-  const [scanAiError, setScanAiError] = useState('');
   const [isSourceDataEditing, setIsSourceDataEditing] = useState(false);
   const [sourceEditRowLimit, setSourceEditRowLimit] = useState(100);
   const [sourcePhotos, setSourcePhotos] = useState<PhotoAttachment[]>([]);
@@ -726,7 +659,6 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
         if (!active || !workspace) return;
         if (workspace.settings?.isDarkMode !== undefined) setIsDarkMode(workspace.settings.isDarkMode);
         if (workspace.settings?.cleaningOptions) setCleaningOptions(workspace.settings.cleaningOptions);
-        if (workspace.settings?.aiModel) setAiModel(workspace.settings.aiModel);
         if (workspace.settings?.attendanceThreshold !== undefined) {
           setAttendanceThreshold(workspace.settings.attendanceThreshold);
         }
@@ -744,14 +676,14 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
   useEffect(() => {
     if (!workspaceReady) return;
     const timer = setTimeout(() => {
-      saveUserSettings(user.uid, { isDarkMode, cleaningOptions, aiModel, attendanceThreshold })
+      saveUserSettings(user.uid, { isDarkMode, cleaningOptions, attendanceThreshold })
         .then(() => setSettingsSyncError(''))
         .catch((error) => {
           setSettingsSyncError(error instanceof Error ? error.message : 'Your settings could not be synced.');
         });
     }, 500);
     return () => clearTimeout(timer);
-  }, [workspaceReady, user.uid, isDarkMode, cleaningOptions, aiModel, attendanceThreshold]);
+  }, [workspaceReady, user.uid, isDarkMode, cleaningOptions, attendanceThreshold]);
   const rawTypes = useMemo(() => detectColumnTypes(rawDataset), [rawDataset]);
   const dateIndex = rawTypes.indexOf('date');
   const dateColumn = dateIndex >= 0 ? rawDataset.columns[dateIndex] : null;
@@ -825,12 +757,10 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
 
   const openPhotoScan = () => {
     setScanError('');
-    setScanAiError('');
     setScanPhoto(null);
     setScanReviewDataset(null);
     setScanCellWarnings([]);
     setScanConsent(false);
-    setScanAiConsent(false);
     setScanModalVisible(true);
   };
 
@@ -840,9 +770,7 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
     setScanReviewDataset(null);
     setScanCellWarnings([]);
     setScanConsent(false);
-    setScanAiConsent(false);
     setScanError('');
-    setScanAiError('');
   };
 
   const chooseScanPhoto = async (source: 'camera' | 'library') => {
@@ -893,8 +821,6 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
       setScanReviewDataset(null);
       setScanCellWarnings([]);
       setScanError('');
-      setScanAiError('');
-      setScanAiConsent(false);
       const scanResult = await extractTableFromPhoto(photo.base64, photo.mimeType, asset.uri);
       setScanReviewDataset(scanResult.dataset);
       setScanCellWarnings(scanResult.warnings);
@@ -930,35 +856,6 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
     }) : current);
   };
 
-  const retryPhotoScanWithAi = async () => {
-    if (!scanPhoto) return;
-    if (!scanAiConsent) {
-      setScanAiError('Confirm that you want to send this photo to OpenAI before continuing.');
-      return;
-    }
-    if (!apiKey.trim()) {
-      setScanAiError('Enter your OpenAI API key in ML Insights before using cloud extraction.');
-      return;
-    }
-
-    setBusy(true);
-    setScanAiError('');
-    try {
-      const scanResult = await extractPhotoTableWithOpenAi(
-        scanPhoto.base64,
-        scanPhoto.mimeType,
-        apiKey,
-        aiModel,
-      );
-      setScanReviewDataset(scanResult.dataset);
-      setScanCellWarnings(scanResult.warnings);
-    } catch (error) {
-      setScanAiError(error instanceof Error ? error.message : 'OpenAI could not extract this image.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const confirmPhotoScan = () => {
     if (!scanPhoto || !scanReviewDataset) return;
     setRawDataset(scanReviewDataset);
@@ -968,8 +865,6 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
     setFilterStart('');
     setFilterEnd('');
     setCategoryFilters({});
-    setAiSummary('');
-    setAiError('');
     setSyncError('');
     setIsSourceDataEditing(true);
     setActiveTab('overview');
@@ -991,8 +886,6 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
         setFilterStart('');
         setFilterEnd('');
         setCategoryFilters({});
-        setAiSummary('');
-        setAiError('');
         setSyncError('');
         setActiveTab('overview');
       }
@@ -1036,59 +929,6 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
       await onSignOut();
     } catch (error) {
       setSyncError(error instanceof Error ? error.message : 'Could not sign out of your account.');
-    }
-  };
-
-  const generateSummary = async () => {
-    if (!apiKey.trim()) {
-      setAiError('Enter an OpenAI API key to generate a summary.');
-      return;
-    }
-    setBusy(true);
-    setAiError('');
-    try {
-      const response = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey.trim()}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: aiModel,
-          messages: [
-            { role: 'system', content: 'You are a careful data analyst. Use only supplied facts.' },
-            {
-              role: 'user',
-              content: JSON.stringify({
-                dataset: {
-                  rows: analysis.cleaned.rows.length,
-                  columns: rawDataset.columns,
-                  types: Object.fromEntries(rawDataset.columns.map((column, index) => [column, analysis.types[index]])),
-                  missingCells: analysis.missingAfter,
-                  duplicateRows: analysis.duplicatesAfter,
-                },
-                insights: analysis.insights,
-                cleaningActions: analysis.cleaningLog,
-                instructions: 'Write a concise summary with headings What stands out, Data quality, Recommended next steps. Do not invent causes or facts.',
-              }),
-            },
-          ],
-          temperature: 0.2,
-          max_tokens: 500,
-        }),
-      });
-      const result = await response.json() as {
-        choices?: Array<{ message?: { content?: string } }>;
-        error?: { message?: string };
-      };
-      if (!response.ok) throw new Error(result.error?.message ?? `AI provider returned HTTP ${response.status}.`);
-      const summary = result.choices?.[0]?.message?.content?.trim();
-      if (!summary) throw new Error('The AI provider returned an empty summary.');
-      setAiSummary(summary);
-    } catch (error) {
-      setAiError(error instanceof Error ? error.message : 'The AI summary could not be generated.');
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -1462,34 +1302,6 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
                 <Text style={styles.answerLabel}>ANALYST ANSWER</Text>
                 <Text style={styles.answerText}>{answerQuestion(filteredDataset, analysis, QUESTIONS[questionIndex])}</Text>
               </View>
-            </View>
-
-            <View style={styles.card}>
-              <Text style={styles.cardEyebrow}>AI EXECUTIVE SUMMARY</Text>
-              <Text style={styles.cardTitle}>A concise narrative</Text>
-              <Text style={styles.cardDescription}>Optional. Only calculated statistics and findings are sent; uploaded rows stay on this device.</Text>
-              <ChoiceGroup
-                label="AI model"
-                value={aiModel}
-                options={[
-                  { value: 'gpt-4o-mini', label: 'GPT-4o mini' },
-                  { value: 'gpt-4.1-mini', label: 'GPT-4.1 mini' },
-                ]}
-                onChange={setAiModel}
-              />
-              <Text style={styles.filterLabel}>OpenAI API key (optional; summaries and photo extraction)</Text>
-              <TextInput
-                value={apiKey}
-                onChangeText={setApiKey}
-                placeholder="OpenAI API key"
-                placeholderTextColor={palette.muted}
-                secureTextEntry
-                autoCapitalize="none"
-                style={styles.input}
-              />
-              <ActionButton label={busy ? 'Generating...' : 'Generate summary'} onPress={generateSummary} disabled={busy} />
-              {aiError ? <Text style={styles.errorText}>{aiError}</Text> : null}
-              {aiSummary ? <Text style={styles.summaryText}>{aiSummary}</Text> : null}
             </View>
 
             <View style={styles.card}>
@@ -1874,18 +1686,6 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
                         ) : null}
                       </View>
                     </View>
-                    <PhotoAiFallbackPanel
-                      consent={scanAiConsent}
-                      busy={busy}
-                      apiKey={apiKey}
-                      error={scanAiError}
-                      onConsentChange={(value) => {
-                        setScanAiConsent(value);
-                        setScanAiError('');
-                      }}
-                      onApiKeyChange={setApiKey}
-                      onRetry={() => { void retryPhotoScanWithAi(); }}
-                    />
                     <ActionButton label="Import table into dashboard" onPress={confirmPhotoScan} disabled={busy} />
                     <ActionButton
                       label="Scan a different photo"
@@ -1893,8 +1693,6 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
                         setScanReviewDataset(null);
                         setScanCellWarnings([]);
                         setScanPhoto(null);
-                        setScanAiConsent(false);
-                        setScanAiError('');
                         setScanError('');
                       }}
                       secondary
@@ -1922,7 +1720,7 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
                       </Text>
                     </View>
                     <Text style={styles.scanPrivacyNote}>
-                      Local OCR runs on this device. The optional OpenAI fallback on the review screen sends the photo directly to OpenAI only after separate consent and may incur API charges. Keep the image clear, straight, and well lit for better results.
+                      Photo scanning uses on-device OCR. The image stays on this device; text recognition can make mistakes, so review every extracted value against the photo before importing.
                     </Text>
                     <View style={styles.scanSourceActions}>
                       <ActionButton
@@ -1953,18 +1751,6 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
                           accessibilityLabel={`Selected source image: ${scanPhoto.fileName}`}
                         />
                         <Text style={styles.scanFileName}>{scanPhoto.fileName}</Text>
-                        <PhotoAiFallbackPanel
-                          consent={scanAiConsent}
-                          busy={busy}
-                          apiKey={apiKey}
-                          error={scanAiError}
-                          onConsentChange={(value) => {
-                            setScanAiConsent(value);
-                            setScanAiError('');
-                          }}
-                          onApiKeyChange={setApiKey}
-                          onRetry={() => { void retryPhotoScanWithAi(); }}
-                        />
                       </>
                     ) : null}
                     {scanError ? <Text style={styles.errorText}>{scanError}</Text> : null}
@@ -1992,7 +1778,7 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
               </View>
               <Text style={styles.aboutTagline}>A clearer view of your data</Text>
               <Text style={styles.cardDescription}>
-                Insight Analyst turns spreadsheets and table photos into useful summaries, visual insights, and cleaned exports.
+                Insight Analyst turns spreadsheets and table photos into useful data insights, visualizations, and cleaned exports.
               </Text>
               <View style={styles.aboutFeatureList}>
                 {[
@@ -2007,7 +1793,7 @@ function Workspace({ user, onSignOut }: { user: User; onSignOut: () => Promise<v
                 ))}
               </View>
               <Text style={styles.aboutPrivacyNote}>
-                Datasets and local photo transcription stay on your device; preferences sync to Firebase. The optional OpenAI photo retry sends an image only after per-scan consent and may incur API charges. AI summaries send calculated statistics and findings, not original dataset rows. Source photos stay in the current session and can be exported with the workbook.
+                Datasets and photo transcription stay on your device; preferences sync to Firebase. Photo scanning uses on-device OCR and does not send images to an AI service. Source photos stay in the current session and can be exported with the workbook.
               </Text>
               <Text style={styles.aboutCredit}>Built by Nayan Gharat</Text>
               <ActionButton label="Close" onPress={() => setAboutVisible(false)} secondary />
@@ -2084,8 +1870,6 @@ function createStyles(palette: Palette) {
     scanPrivacyNote: { color: palette.orange, fontSize: 11, lineHeight: 16, marginBottom: 12 },
     scanReviewNote: { color: palette.muted, fontSize: 11, lineHeight: 16 },
     scanReviewLegend: { color: palette.muted, fontSize: 10, lineHeight: 15, marginBottom: 4 },
-    cloudScanPanel: { backgroundColor: palette.surfaceRaised, borderWidth: 1, borderColor: palette.border, borderRadius: 14, padding: 14, marginBottom: 14 },
-    cloudScanTitle: { color: palette.text, fontSize: 14, fontWeight: '800', marginBottom: 5 },
     scanSourceNote: { color: palette.muted, fontSize: 10, lineHeight: 15, marginTop: 9 },
     topBar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: palette.border, backgroundColor: palette.surface },
     brandMark: { width: 44, height: 44 },
@@ -2154,7 +1938,6 @@ function createStyles(palette: Palette) {
     answerText: { color: palette.text, fontSize: 13, lineHeight: 20 },
     input: { backgroundColor: palette.surfaceRaised, borderWidth: 1, borderColor: palette.border, borderRadius: 12, color: palette.text, fontSize: 14, paddingHorizontal: 14, paddingVertical: 13, marginBottom: 10 },
     errorText: { color: palette.red, fontSize: 12, lineHeight: 18, marginTop: 8 },
-    summaryText: { color: palette.text, fontSize: 13, lineHeight: 20, marginTop: 14 },
     dataRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, borderTopColor: palette.border, paddingVertical: 12, gap: 10 },
     dataPrimary: { color: palette.text, fontSize: 13, fontWeight: '600', flexShrink: 1 },
     dataValue: { color: palette.accent, fontSize: 12, fontWeight: '700', textAlign: 'right' },
